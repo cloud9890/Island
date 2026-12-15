@@ -1,0 +1,270 @@
+# Island (`v1.2.0`) — Tauri v2 IPC Contract
+
+The tables document IPC commands and events used by the frontend bundles in `source/dist/assets`.
+
+> The table lists the JavaScript wrappers. In this working copy, files_held defaults to the shelf and accepts an optional paths array. It returns objects with path and processes. Recording failures emit record:error with a message, and record:done is reserved for finalized files. Update commands return a configuration error when no signed release channel was supplied at build time.
+
+## Tauri Commands (176)
+
+| Command Name | JS Wrapper Method | Payload Arguments |
+|---|---|---|
+| `agents_answer` | `agentsAnswer` | `{id:e,verdict:t,answers:n??null}` |
+| `agents_connect` | `agentsConnect` | `{agent:e,on:t,beside:n}` |
+| `agents_connections` | `agentsConnections` | `{}` |
+| `agents_now` | `agentsNow` | `{}` |
+| `ai_cancel` | `aiCancel` | `{id:e}` |
+| `ai_chat` | `aiChat` | `{id:e,messages:t}` |
+| `ai_key_set` | `aiKeySet` | `{key:e}` |
+| `ai_key_status` | `aiKeyStatus` | `{}` |
+| `ai_models` | `aiModels` | `{}` |
+| `ai_run` | `aiRun` | `{id:e,system:t,prompt:n}` |
+| `ai_test` | `aiTest` | `{}` |
+| `attach_data` | `attachData` | `{name:e,data:t}` |
+| `attach_paths` | `attachPaths` | `{paths:e}` |
+| `attach_pick` | `attachPick` | `{}` |
+| `attachments_prune` | `attachmentsPrune` | `{keep:e}` |
+| `audio_devices` | `audioDevices` | `{}` |
+| `audio_inputs` | `audioInputs` | `{}` |
+| `audio_set_default` | `audioSetDefault` | `{id:e}` |
+| `auto_hide_toggle` | `autoHideToggle` | `{}` |
+| `bootstrap` | `bootstrap` | `{}` |
+| `brightness_list` | `brightnessList` | `{}` |
+| `brightness_set` | `brightnessSet` | `{id:e,level:Math.round(t)}` |
+| `bt_devices` | `btDevices` | `{}` |
+| `bt_switch` | `btSwitch` | `{id:e,on:t}` |
+| `capture_cancel` | `captureCancel` | `{}` |
+| `capture_region` | `captureRegion` | `{x:e,y:t,w:n,h:r,mode:i}` |
+| `capture_region_drawn` | `captureRegionDrawn` | `{x:e,y:t,w:n,h:r,drawing:i}` |
+| `capture_start` | `captureStart` | `{mode:e}` |
+| `chat_get` | `chatGet` | `{}` |
+| `chat_set` | `chatSet` | `{json:e}` |
+| `chime` | `chime` | `{}` |
+| `chime_try` | `chimeTry` | `{sound:e}` |
+| `clip_clear` | `clipClear` | `{}` |
+| `clip_current_text` | `clipCurrentText` | `{}` |
+| `clip_delete` | `clipDelete` | `{id:e}` |
+| `clip_list` | `clipList` | `{query:e}` |
+| `clip_paste` | `clipPaste` | `{id:e,paste:t}` |
+| `clip_pin` | `clipPin` | `{id:e,pinned:t}` |
+| `clip_set_png` | `clipSetPng` | `{dataUrl:e}` |
+| `clip_set_text` | `clipSetText` | `{text:e}` |
+| `color_history` | `colorHistory` | `{}` |
+| `color_patch` | `colorPatch` | `{x:e,y:t,radius:n}` |
+| `color_pick` | `colorPick` | `{x:e,y:t}` |
+| `controls_get` | `controlsGet` | `{}` |
+| `controls_set` | `controlsSet` | `{what:e,on:t}` |
+| `dictate_cancel` | `dictateCancel` | `{}` |
+| `dictate_toggle` | `dictateToggle` | `{target:e}` |
+| `editor_image` | `editorImage` | `{}` |
+| `editor_open` | `editorOpen` | `{path:e}` |
+| `editor_save` | `editorSave` | `{dataUrl:e,copy:t}` |
+| `files_held` | `filesHeld` | `{}` |
+| `files_search` | `filesSearch` | `{query:e}` |
+| `files_warm` | `filesWarm` | `{}` |
+| `fullscreen_hide_toggle` | `fullscreenHideToggle` | `{}` |
+| `hotkey_recording` | `hotkeyRecording` | `{on:e}` |
+| `hotkeys_check` | `hotkeysCheck` | `{}` |
+| `installed_browsers` | `installedBrowsers` | `{}` |
+| `island_tall` | `islandTall` | `{on:e}` |
+| `launcher_add` | `launcherAdd` | `{paths:e}` |
+| `launcher_add_link` | `launcherAddLink` | `{link:e,name:t,icon:n}` |
+| `launcher_edit_link` | `launcherEditLink` | `{id:e,link:t,name:n,icon:r}` |
+| `launcher_groups_get` | `launcherGroupsGet` | `{}` |
+| `launcher_groups_set` | `launcherGroupsSet` | `{json:e}` |
+| `launcher_hotkeys_get` | `launcherHotkeysGet` | `{}` |
+| `launcher_hotkeys_set` | `launcherHotkeysSet` | `{json:e}` |
+| `launcher_launch` | `launcherLaunch` | `{id:e}` |
+| `launcher_link_icon` | `launcherLinkIcon` | `{link:e}` |
+| `launcher_list` | `launcherList` | `{}` |
+| `launcher_pick_icon` | `launcherPickIcon` | `{}` |
+| `launcher_remove` | `launcherRemove` | `{id:e}` |
+| `license_activate` | `licenseActivate` | `{key:e}` |
+| `license_copy_key` | `licenseCopyKey` | `{}` |
+| `license_remove` | `licenseRemove` | `{}` |
+| `license_status` | `licenseStatus` | `{}` |
+| `lyrics_get` | `lyricsGet` | `{artist:e,title:t,album:n,durationMs:r}` |
+| `media_control` | `mediaControl` | `{action:e,playing:t}` |
+| `media_pick` | `mediaPick` | `{id:e}` |
+| `media_rename` | `mediaRename` | `{appId:e,name:t}` |
+| `media_seek` | `mediaSeek` | `{ms:e}` |
+| `media_sources` | `mediaSources` | `{}` |
+| `mic_toggle` | `micToggle` | `{}` |
+| `mixer_list` | `mixerList` | `{}` |
+| `mixer_set` | `mixerSet` | `{id:e,level:t,mute:n}` |
+| `monitors_list` | `monitorsList` | `{}` |
+| `news_get` | `newsGet` | `{}` |
+| `news_told` | `newsTold` | `{}` |
+| `notch_pill` | `notchPill` | `{height:e}` |
+| `note_folders_get` | `noteFoldersGet` | `{}` |
+| `note_folders_set` | `noteFoldersSet` | `{json:e}` |
+| `note_get` | `noteGet` | `{}` |
+| `note_set` | `noteSet` | `{text:e}` |
+| `notifications_access` | `notificationsAccess` | `{}` |
+| `notifications_request` | `notificationsRequest` | `{}` |
+| `obs_password_set` | `obsPasswordSet` | `{password:e}` |
+| `obs_password_status` | `obsPasswordStatus` | `{}` |
+| `obs_state` | `obsState` | `{}` |
+| `ocr_file` | `ocrFile` | `{path:e}` |
+| `open_captures` | `openCaptures` | `{kind:e}` |
+| `open_path` | `openPath` | `{path:e,reveal:t,elevated:n}` |
+| `open_programs` | `openPrograms` | `{}` |
+| `open_settings` | `openSettings` | `{section:e??null}` |
+| `open_task_manager` | `openTaskManager` | `{}` |
+| `overlay_left` | `overlayLeft` | `{token:e}` |
+| `palette_apps` | `paletteApps` | `{}` |
+| `palette_icon` | `paletteIcon` | `{path:e}` |
+| `palette_recent` | `paletteRecent` | `{}` |
+| `phone_allow` | `phoneAllow` | `{}` |
+| `phone_firewall` | `phoneFirewall` | `{}` |
+| `phone_renew` | `phoneRenew` | `{}` |
+| `phone_send` | `phoneSend` | `{paths:e}` |
+| `phone_start` | `phoneStart` | `{}` |
+| `phone_state` | `phoneState` | `{}` |
+| `phone_stop` | `phoneStop` | `{}` |
+| `phone_unsend` | `phoneUnsend` | `{id:e}` |
+| `pick_sound` | `pickSound` | `{}` |
+| `picker_size` | `pickerSize` | `{}` |
+| `player_volume` | `playerVolume` | `{}` |
+| `player_volume_set` | `playerVolumeSet` | `{level:e,mute:t}` |
+| `power_action` | `powerAction` | `{action:e}` |
+| `power_schedule` | `powerSchedule` | `{restart:e,seconds:t}` |
+| `prtsc_taken` | `prtscTaken` | `{}` |
+| `quit` | `quit` | `{}` |
+| `rates` | `rates` | `{}` |
+| `record_begin` | `recordBegin` | `{x:e,y:t,w:n,h:r,format:i}` |
+| `record_start` | `recordStart` | `{}` |
+| `record_stop` | `recordStop` | `{}` |
+| `release_focus` | `releaseFocus` | `{}` |
+| `reminders_get` | `remindersGet` | `{}` |
+| `reminders_set` | `remindersSet` | `{json:e}` |
+| `report_island_rect` | `reportRect` | `{x:e,y:t,w:n,h:r,expanded:i,tucked:a,through:o}` |
+| `report_page_scale` | `reportPageScale` | `{width:e}` |
+| `restart_island` | `restartIsland` | `{}` |
+| `run_shell` | `runShell` | `{shell:e,command:t}` |
+| `runs_as_admin` | `runsAsAdmin` | `{}` |
+| `set_island_hidden` | `setIslandHidden` | `{hidden:e}` |
+| `settings_get` | `settingsGet` | `{}` |
+| `settings_set` | `settingsSet` | `{settings:e}` |
+| `settings_target` | `settingsTarget` | `{}` |
+| `shelf_add` | `shelfAdd` | `{paths:e}` |
+| `shelf_clear` | `shelfClear` | `{}` |
+| `shelf_list` | `shelfList` | `{}` |
+| `shelf_remove` | `shelfRemove` | `{id:e}` |
+| `stt_key_set` | `sttKeySet` | `{key:e}` |
+| `stt_key_status` | `sttKeyStatus` | `{}` |
+| `stt_test` | `sttTest` | `{}` |
+| `system_load` | `systemLoad` | `{}` |
+| `take_focus` | `takeFocus` | `{}` |
+| `theme_flip` | `themeFlip` | `{}` |
+| `through_toggle` | `throughToggle` | `{}` |
+| `timer_get` | `timerGet` | `{}` |
+| `timer_set` | `timerSet` | `{json:e}` |
+| `update_check` | `updateCheck` | `{}` |
+| `update_install` | `updateInstall` | `{}` |
+| `upload_image` | `uploadImage` | `{path:e}` |
+| `volume_mute_toggle` | `volumeMuteToggle` | `{}` |
+| `volume_set` | `volumeSet` | `{level:e}` |
+| `volume_step` | `volumeStep` | `{delta:e}` |
+| `vpn_chip` | `vpnChip` | `{}` |
+| `vpn_refresh` | `vpnRefresh` | `{}` |
+| `vpn_toggle_now` | `vpnToggle` | `{}` |
+| `weather_get` | `weatherGet` | `{}` |
+| `weather_refresh` | `weatherRefresh` | `{}` |
+| `weather_search` | `weatherSearch` | `{query:e}` |
+| `web_ai_browser` | `webAiBrowser` | `{service:e}` |
+| `web_ai_embed` | `webAiEmbed` | `{service:e,...t,focus:n,word:++Se}` |
+| `web_ai_hide` | `webAiHide` | `{word:++Se}` |
+| `web_ai_open` | `webAiOpen` | `{service:e??null}` |
+| `web_ai_permissions_reset` | `webAiPermissionsReset` | `{service:e??null}` |
+| `web_ai_popped` | `webAiPopped` | `{}` |
+| `web_ai_window` | `webAiWindow` | `{service:e}` |
+| `web_ai_window_close` | `webAiWindowClose` | `{}` |
+| `web_ai_window_show` | `webAiWindowShow` | `{}` |
+| `whatsnew_clip` | `whatsnewClip` | `{version:e,name:t,lang:n}` |
+| `wifi_join` | `wifiJoin` | `{ssid:e,password:t}` |
+| `wifi_leave` | `wifiLeave` | `{}` |
+| `wifi_networks` | `wifiNetworks` | `{}` |
+
+## Backend Events (79)
+
+| Event Name | Subscribing Bundle(s) |
+|---|---|
+| `+` | `island-BIvltLhM.js` |
+| `agents:ask` | `island-BIvltLhM.js` |
+| `agents:ask-done` | `island-BIvltLhM.js` |
+| `agents:card` | `island-BIvltLhM.js` |
+| `agents:update` | `island-BIvltLhM.js` |
+| `ai:chunk` | `Liquid-B0G64ooe.js` |
+| `ai:done` | `Liquid-B0G64ooe.js` |
+| `ai:error` | `Liquid-B0G64ooe.js` |
+| `allow` | `island-BIvltLhM.js` |
+| `audio:state` | `island-BIvltLhM.js` |
+| `bt:came` | `island-BIvltLhM.js` |
+| `bt:devices` | `island-BIvltLhM.js` |
+| `bt:low` | `island-BIvltLhM.js` |
+| `capture:done` | `island-BIvltLhM.js` |
+| `capture:error` | `island-BIvltLhM.js` |
+| `clipboard:new` | `island-BIvltLhM.js` |
+| `cursor:near` | `island-BIvltLhM.js` |
+| `default` | `island-BIvltLhM.js` |
+| `desktop:virtual` | `island-BIvltLhM.js` |
+| `dictation:done` | `island-BIvltLhM.js` |
+| `dictation:error` | `island-BIvltLhM.js` |
+| `dictation:level` | `island-BIvltLhM.js` |
+| `dictation:state` | `island-BIvltLhM.js` |
+| `done` | `settings-CgqUxvTH.js` |
+| `downloads:done` | `island-BIvltLhM.js` |
+| `downloads:update` | `island-BIvltLhM.js` |
+| `failed` | `settings-CgqUxvTH.js` |
+| `fullscreen` | `island-BIvltLhM.js` |
+| `hover` | `island-BIvltLhM.js` |
+| `idle` | `settings-CgqUxvTH.js` |
+| `input:caps` | `island-BIvltLhM.js` |
+| `input:lang` | `island-BIvltLhM.js` |
+| `input:layout` | `island-BIvltLhM.js` |
+| `island:desktop` | `island-BIvltLhM.js` |
+| `island:edge` | `island-BIvltLhM.js` |
+| `island:keep` | `island-BIvltLhM.js` |
+| `island:note` | `island-BIvltLhM.js` |
+| `island:palette` | `island-BIvltLhM.js` |
+| `island:shy` | `island-BIvltLhM.js` |
+| `island:toggle` | `island-BIvltLhM.js` |
+| `island:warn` | `island-BIvltLhM.js` |
+| `launcher:changed` | `island-BIvltLhM.js` |
+| `license:changed` | `island-BIvltLhM.js`, `settings-CgqUxvTH.js` |
+| `license:needed` | `island-BIvltLhM.js` |
+| `mascot:look` | `island-BIvltLhM.js` |
+| `mascot:sleep` | `island-BIvltLhM.js` |
+| `media:bands` | `island-BIvltLhM.js` |
+| `media:cover` | `island-BIvltLhM.js` |
+| `media:level` | `island-BIvltLhM.js` |
+| `media:update` | `island-BIvltLhM.js` |
+| `notify:new` | `island-BIvltLhM.js` |
+| `obs:state` | `island-BIvltLhM.js` |
+| `outside-click` | `island-BIvltLhM.js` |
+| `overlay:leave` | `overlay-snaBrnZ6.js` |
+| `overlay:start` | `overlay-snaBrnZ6.js` |
+| `phone:got` | `island-BIvltLhM.js` |
+| `phone:state` | `island-BIvltLhM.js` |
+| `phone:taken` | `island-BIvltLhM.js` |
+| `power:update` | `island-BIvltLhM.js` |
+| `privacy:update` | `island-BIvltLhM.js` |
+| `record:done` | `island-BIvltLhM.js` |
+| `record:started` | `island-BIvltLhM.js` |
+| `renew` | `island-BIvltLhM.js` |
+| `settings:changed` | `island-BIvltLhM.js`, `settings-CgqUxvTH.js`, `type-CQUtAWiw.js` |
+| `settings:goto` | `settings-CgqUxvTH.js` |
+| `settings:hotkey` | `settings-CgqUxvTH.js` |
+| `shelf:changed` | `island-BIvltLhM.js` |
+| `start` | `island-BIvltLhM.js` |
+| `system:load` | `island-BIvltLhM.js` |
+| `update:available` | `island-BIvltLhM.js` |
+| `update:none` | `island-BIvltLhM.js` |
+| `update:progress` | `island-BIvltLhM.js` |
+| `vpn:choose` | `island-BIvltLhM.js` |
+| `vpn:update` | `island-BIvltLhM.js` |
+| `weather:error` | `island-BIvltLhM.js` |
+| `weather:update` | `island-BIvltLhM.js` |
+| `webai:active` | `island-BIvltLhM.js` |
+| `webai:open` | `island-BIvltLhM.js` |
+| `webai:popped` | `island-BIvltLhM.js` |

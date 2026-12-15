@@ -1,0 +1,39 @@
+# Portable data, previous releases and installers
+/app/*
+!/app/portable.txt
+
+# Build output. The application embeds source/dist at compile time.
+/build-cache/
+/scratch/
+/source/src-tauri/target/
+/source/src-tauri/gen/schemas/
+node_modules/
+__pycache__/
+*.pyc
+
+# Local handoff notes, settings and runtime state
+/HANDOFF.md
+/FIXES.md
+runtime-data/
+settings.json
+.island-backup-settings.json
+agent_hook.json
+*.log
+*.db
+*.db-*
+*.sqlite*
+
+# Local credentials and signing material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Local editor and Windows files
+.vs/
+.idea/
+Thumbs.db
+desktop.ini
