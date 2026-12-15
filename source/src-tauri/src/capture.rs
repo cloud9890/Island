@@ -30,9 +30,23 @@ pub fn capture_gdi_region(x: i32, y: i32, w: i32, h: i32) -> Result<RgbaImage, S
             return Err("GetDC failed".into());
         }
         let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
+        if hdc_mem.0.is_null() {
+            ReleaseDC(None, hdc_screen);
+            return Err("Could not create a screen capture context".into());
+        }
         let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
+        if hbm.0.is_null() {
+            let _ = DeleteDC(hdc_mem);
+            ReleaseDC(None, hdc_screen);
+            return Err("Could not allocate a screen capture bitmap".into());
+        }
         let old = SelectObject(hdc_mem, hbm.into());
-        let ok = BitBlt(hdc_mem, 0, 0, w, h, Some(hdc_screen), x, y, SRCCOPY).is_ok();
+        let ok = !old.0.is_null()
+            && BitBlt(hdc_mem, 0, 0, w, h, Some(hdc_screen), x, y, SRCCOPY).is_ok();
+        // GetDIBits requires the source bitmap to be deselected first.
+        if !old.0.is_null() {
+            let _ = SelectObject(hdc_mem, old);
+        }
 
         let mut bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -48,7 +62,7 @@ pub fn capture_gdi_region(x: i32, y: i32, w: i32, h: i32) -> Result<RgbaImage, S
         };
 
         let mut buf = vec![0u8; (w * h * 4) as usize];
-        if ok {
+        let rows = if ok {
             GetDIBits(
                 hdc_mem,
                 hbm,
@@ -57,16 +71,18 @@ pub fn capture_gdi_region(x: i32, y: i32, w: i32, h: i32) -> Result<RgbaImage, S
                 Some(buf.as_mut_ptr() as *mut _),
                 &mut bmi,
                 DIB_RGB_COLORS,
-            );
-        }
+            )
+        } else { 0 };
 
-        let _ = SelectObject(hdc_mem, old);
         let _ = DeleteObject(hbm.into());
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(None, hdc_screen);
 
         if !ok {
             return Err("BitBlt failed".into());
+        }
+        if rows != h {
+            return Err(format!("Screen capture returned {rows} of {h} rows"));
         }
         // Convert BGRA -> RGBA
         for px in buf.chunks_exact_mut(4) {
@@ -458,7 +474,10 @@ async fn capture_region_impl(
         let result = cached
             .ok_or_else(|| "Screen selection expired. Try again.".to_string())
             .and_then(|(_, _, frame)| question_image(&frame, [x, y, w, h]))
-            .and_then(|url| app.emit_to("island", "capture:question", url).map_err(|e| e.to_string()));
+            .and_then(|url| {
+                crate::settings_window::request_panel(&app);
+                app.emit_to("island", "capture:question", url).map_err(|e| e.to_string())
+            });
         if let Err(message) = result {
             let _ = app.emit_to("island", "capture:error", &message);
             return Err(message);

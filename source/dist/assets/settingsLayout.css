@@ -1,0 +1,71 @@
+/* The usable pane, after navigation and Windows display scaling, decides
+   whether the preview fits beside the form. Keep one scrolling surface. */
+[data-settings-scroll] {
+  container: settings / inline-size;
+}
+
+[data-settings-content] {
+  width: 100%;
+  max-width: 580px;
+}
+
+@media (min-width: 1100px) {
+  [data-settings-nav] {
+    width: clamp(212px, 15vw, 252px);
+  }
+}
+
+@container settings (min-width: 720px) {
+  [data-settings-content] {
+    max-width: 1100px;
+    padding: clamp(28px, 3.5cqi, 52px);
+  }
+
+  [data-settings-page] > h2 {
+    font-size: clamp(21px, 1.9cqi, 26px);
+  }
+
+  [data-settings-page] {
+    gap: 18px;
+  }
+
+  [data-settings-hint] {
+    max-width: 74ch;
+    color: rgb(255 255 255 / 58%);
+  }
+}
+
+@container settings (min-width: 960px) {
+  [data-settings-content]:has(> [data-settings-page]:not([hidden]) > [data-stage-slot]) {
+    max-width: 1520px;
+  }
+
+  [data-settings-page]:not([hidden]):has(> [data-stage-slot]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 36%, 510px);
+    grid-template-rows: auto auto;
+    align-items: start;
+    column-gap: clamp(22px, 2.2cqi, 36px);
+  }
+
+  /* Character has a second group for its gallery. Keep the preview pinned
+     across both groups while the controls scroll. */
+  [data-settings-page="character"]:not([hidden]) {
+    grid-template-rows: auto auto auto;
+  }
+
+  [data-settings-page] > * {
+    grid-column: 1;
+    min-width: 0;
+  }
+
+  [data-settings-page] > [data-stage-slot] {
+    grid-column: 2;
+    grid-row: 2 / -1;
+    position: sticky;
+    top: 24px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+  }
+}

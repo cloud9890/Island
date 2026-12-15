@@ -487,6 +487,15 @@ pub struct LauncherItem {
     pub group_id: Option<String>,
 }
 
+pub type IslandRect = (f64, f64, f64, f64, bool, bool, bool);
+
+// Keep a known folded hit target even if the WebView pauses before sending
+// the collapse caused by opening Settings.
+pub struct IslandBounds {
+    pub current: IslandRect,
+    pub folded: IslandRect,
+}
+
 pub struct AppState {
     pub data_dir: PathBuf,
     pub captures_dir: PathBuf,
@@ -503,11 +512,11 @@ pub struct AppState {
     pub overlay_frame: Mutex<Option<(i32, i32, image::RgbaImage)>>,
     pub editor_image_path: Mutex<Option<String>>,
     pub settings_target: Mutex<Option<String>>,
-    pub ai_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub ai_cancels: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     pub dictate_active: AtomicBool,
     pub dictate_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub recording_active: AtomicBool,
-    pub recording_stop_flag: Mutex<Option<Arc<AtomicBool>>>,
+    pub recording_stop: Mutex<Option<std::sync::mpsc::Sender<std::time::Instant>>>,
     pub phone_running: AtomicBool,
     pub phone_stop_flag: Mutex<Option<Arc<AtomicBool>>>,
     pub phone_port: Mutex<Option<u16>>,
@@ -518,7 +527,7 @@ pub struct AppState {
     pub phone_problem: Mutex<Option<String>>,
     pub weather_cache: Mutex<Option<Value>>,
     pub media_state: Mutex<Option<Value>>,
-    pub last_rect: Mutex<(f64, f64, f64, f64, bool, bool, bool)>,
+    pub last_rect: Mutex<IslandBounds>,
     pub ignore_cursor: AtomicBool,
     pub is_hovered: AtomicBool,
     pub focus_held: AtomicBool,
@@ -705,7 +714,7 @@ impl AppState {
             dictate_active: AtomicBool::new(false),
             dictate_cancel: Mutex::new(None),
             recording_active: AtomicBool::new(false),
-            recording_stop_flag: Mutex::new(None),
+            recording_stop: Mutex::new(None),
             phone_running: AtomicBool::new(false),
             phone_stop_flag: Mutex::new(None),
             phone_port: Mutex::new(None),
@@ -716,7 +725,10 @@ impl AppState {
             phone_problem: Mutex::new(None),
             weather_cache: Mutex::new(None),
             media_state: Mutex::new(None),
-            last_rect: Mutex::new((305.0, 6.0, 150.0, 30.0, false, false, false)),
+            last_rect: Mutex::new({
+                let folded = (305.0, 6.0, 150.0, 30.0, false, false, false);
+                IslandBounds { current: folded, folded }
+            }),
             ignore_cursor: AtomicBool::new(false),
             is_hovered: AtomicBool::new(false),
             focus_held: AtomicBool::new(false),

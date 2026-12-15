@@ -1,17 +1,54 @@
 // Island desktop tools. UI dependencies come from the existing WebView bundles.
 const tracking = /^(?:utm_.+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|gbraid|wbraid)$/i;
+const signature = /^(?:sig|signature|x-(?:amz|goog)-signature|oauth_signature|hmac|x-signature)$/i;
 
 function cleanLink(text) {
   // Preserve the spelling and order of retained parameters, including signed values.
   const hash = text.indexOf("#");
   const base = hash < 0 ? text : text.slice(0, hash);
   const query = base.indexOf("?");
-  if (query < 0) return text;
-  const kept = base.slice(query + 1).split("&").filter(pair => {
-    try { return !tracking.test(decodeURIComponent(pair.split("=", 1)[0])); }
-    catch { return true; }
-  });
-  return base.slice(0, query) + (kept.length ? "?" + kept.join("&") : "") + text.slice(base.length);
+  if (query < 0) return null;
+  const kept = [];
+  let removed = false;
+  for (const pair of base.slice(query + 1).split("&")) {
+    let name;
+    try { name = decodeURIComponent(pair.split("=", 1)[0]); }
+    catch { kept.push(pair); continue; }
+    // Removing even a tracking field can invalidate a signed query string.
+    if (signature.test(name)) return null;
+    if (tracking.test(name)) removed = true;
+    else kept.push(pair);
+  }
+  if (!removed) return null;
+  return base.slice(0, query) + (kept.some(Boolean) ? "?" + kept.join("&") : "") + text.slice(base.length);
+}
+
+function emailDomain(text) {
+  const parts = text.split("@");
+  if (parts.length !== 2) return null;
+  const [local, domain] = parts;
+  if (!local || local.length > 64 || domain.length > 253 || local.startsWith(".") ||
+      local.endsWith(".") || local.includes("..") || /[\s<>()[\]\\,;:"]/u.test(local)) return null;
+  const labels = domain.split(".");
+  const label = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?$/u;
+  if (labels.length < 2 || /^\d+$/.test(labels.at(-1)) ||
+      labels.some(part => part.length > 63 || !label.test(part))) return null;
+  return domain;
+}
+
+function phoneNumber(text) {
+  if (text.length > 40) return null;
+  const value = text.replace(/[\u00a0\u202f]/g, " ");
+  if (!/^\+?[\d(][\d(). -]*\d$/.test(value)) return null;
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return null;
+  if (value.startsWith("+0") || /[.-]{2}|[.-] | [.-]/.test(value)) return null;
+  // Avoid turning dates, decimals, version numbers and IPs into dial strings.
+  if (/^\d{4}[-. ]\d{1,2}[-. ]\d{1,2}$|^\d{1,2}[-. ]\d{1,2}[-. ]\d{2,4}$/.test(value)) return null;
+  if (value.includes(".") && !/^(?:\+?\d{1,3}\.)?\d{3}\.\d{3}\.\d{4}$/.test(value)) return null;
+  if (/[()]/.test(value) && !/^(?:\+?\d{1,3} ?)?\(\d{2,5}\) ?[\d -]+$/.test(value)) return null;
+  if (!value.startsWith("+") && /^(?:\d{4} ){3}\d{1,4}$/.test(value)) return null;
+  return (value.startsWith("+") ? "+" : "") + digits;
 }
 
 function jsonVersions(text) {
@@ -43,12 +80,12 @@ export function clipboardActions(raw, tr) {
   if (typeof raw !== "string" || raw.length > 65536) return [];
   const text = raw.trim(), actions = [];
   const offer = (label, value, swatch) => {
-    if (value && value !== raw) actions.push({ label, value, swatch });
+    if (value && value !== raw && !actions.some(a => a.value === value)) actions.push({ label, value, swatch });
   };
   if (/^https?:\/\/[^\s]+$/i.test(text)) {
     try {
       const url = new URL(text);
-      offer(tr("Чистая ссылка", "Clean link"), cleanLink(text));
+      if (!url.username && !url.password) offer(tr("Чистая ссылка", "Clean link"), cleanLink(text));
       offer(tr("Домен", "Domain"), url.hostname);
     } catch { return []; }
   } else if (/^#(?:[a-f\d]{3}|[a-f\d]{6})$/i.test(text)) {
@@ -67,11 +104,17 @@ export function clipboardActions(raw, tr) {
       offer(tr("Формат JSON", "Format JSON"), pretty);
       offer(tr("Сжать JSON", "Minify JSON"), compact);
     } catch { return []; }
-  } else if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(text)) {
-    offer(tr("Домен", "Domain"), text.split("@")[1]);
-  } else if (/^\+?[\d() .-]+$/.test(text) && /^\d{7,15}$/.test(text.replace(/\D/g, ""))) {
-    offer(tr("Номер без пробелов", "Clean number"), text.replace(/[^\d+]/g, ""));
   } else {
+    const domain = emailDomain(text);
+    if (domain) {
+      offer(tr("Домен", "Domain"), domain);
+      return actions;
+    }
+    const phone = phoneNumber(text);
+    if (phone) {
+      offer(tr("Номер без пробелов", "Clean number"), phone);
+      return actions;
+    }
     offer(tr("Без лишних пробелов", "Trim spaces"), text.replace(/[ \t]+/g, " "));
     if (/[\r\n]/.test(text)) offer(tr("В одну строку", "Single line"), text.replace(/\s+/g, " "));
   }
@@ -114,6 +157,17 @@ export function activeSessions(sessions, now) {
   return sessions.filter(s => now - s.updatedAt < (s.state === "done" ? 30000 : 1200000));
 }
 
+// Use the same limits before opening the selector and after attachments load.
+export function attachmentLimit(pending, kind, tr) {
+  if (kind === "image" && pending.filter(file => file.kind === "image").length >= 3) {
+    return tr("Удалите одно из трёх изображений.", "Remove one of the three images first.");
+  }
+  if (pending.length >= 6) {
+    return tr("Удалите одно из шести вложений.", "Remove one of the six attachments first.");
+  }
+  return "";
+}
+
 export function makeDeskTools(React, api, store, chat, tr, afterClose, setService) {
   const h = React.createElement;
   const error = reason => store.getState().pushPeek({kind:"error", message:String(reason)});
@@ -122,17 +176,26 @@ export function makeDeskTools(React, api, store, chat, tr, afterClose, setServic
     store.setState({agentBoard:dashboard});
     store.getState().open("hotkey", "chat");
   }
-  function ask() {
+  function canCapture() {
     const state = chat.getState();
-    if (state.pending.filter(file => file.kind === "image").length >= 3) {
-      showChat(false);
-      state.say(tr("Удали одно из трёх изображений перед съёмкой.", "Remove one of the three images before capturing another."));
-      return;
-    }
+    const notice = state.attaching > 0
+      ? tr("Дождитесь загрузки вложений.", "Wait for your attachments to finish loading.")
+      : attachmentLimit(state.pending, "image", tr);
+    if (!notice) return true;
+    showChat(false);
+    state.say(notice);
+    return false;
+  }
+  function ask() {
+    if (!canCapture()) return;
     store.getState().close();
-    afterClose(() => api.captureStart("ask").catch(error));
+    afterClose(() => api.captureStart("ask").catch(reason => {
+      showChat(false);
+      chat.getState().say(String(reason));
+    }));
   }
   function receive(data) {
+    if (!canCapture()) return;
     showChat(false);
     const state = chat.getState();
     state.say(tr("Проверь выделение и задай вопрос. Нужна модель с поддержкой изображений.",

@@ -1,5 +1,66 @@
 [
   {
+    "version": "1.3.6",
+    "en": [
+      "Settings expands to use wider windows. General, Holidays and Character keep the live preview beside the controls as you scroll. In smaller windows the preview stays above the controls."
+    ],
+    "ru": [
+      "Настройки используют больше места в широком окне. В разделах «Общее», «Праздники» и «Персонаж» предпросмотр остаётся рядом с настройками при прокрутке. В узком окне он располагается над ними."
+    ]
+  },
+  {
+    "version": "1.3.5",
+    "en": [
+      "Island steps out of the way while Settings is open. Minimize or close Settings to bring the floating panel back. Restore Settings from the taskbar to continue where you left off.",
+      "The panel opens from the notch, tabs slide between sections and Settings highlights follow your selection. These transitions respect reduced motion."
+    ],
+    "ru": [
+      "Пока открыты настройки, остров скрыт. Сверните или закройте настройки, чтобы вернуть остров. Восстановите окно с панели задач, чтобы продолжить с того же места.",
+      "Панель раскрывается от верхнего края, вкладки плавно сменяют друг друга, а подсветка в настройках следует за выбором. При отключении анимации в Windows движение сокращается."
+    ]
+  },
+  {
+    "version": "1.3.4",
+    "en": [
+      "MP4 recordings can include computer audio, your microphone, or both mixed into one stereo track. Choose the source in Settings before recording.",
+      "The recording selector shows the active sound source. No sound remains the default and GIFs stay silent."
+    ],
+    "ru": [
+      "При записи MP4 можно сохранить звук компьютера, микрофона или обоих источников в одной стереодорожке. Выберите источник в настройках перед записью.",
+      "При выделении области видно, какой звук будет записан. По умолчанию звук выключен. GIF всегда записывается без звука."
+    ]
+  },
+  {
+    "version": "1.3.3",
+    "en": [
+      "MP4 and GIF recordings use the time between captured frames. The displayed duration excludes encoder setup and file saving.",
+      "Recording regions use the selected edges. Odd-sized MP4 selections extend the last pixel rather than adding a black border. Incomplete screen reads report an error.",
+      "Smart Clipboard skips common dates, IP addresses and decimal numbers when suggesting phone cleanup. It also checks email domains more carefully.",
+      "Clean link skips recognized signed URLs and preserves the encoding, order and repeated values of remaining parameters."
+    ],
+    "ru": [
+      "Длительность кадров MP4 и GIF учитывает время между снимками. Время подготовки кодировщика и сохранения файла исключено из длительности записи.",
+      "Запись точнее учитывает границы выделения. Для нечётных размеров MP4 крайний пиксель повторяется без чёрной рамки. Неполный захват кадра вызывает сообщение об ошибке.",
+      "Умный буфер обмена отличает распространённые форматы дат, IP-адреса и десятичные дроби от телефонных номеров и точнее проверяет почтовые домены.",
+      "Очистка ссылок пропускает распознанные ссылки с подписью и сохраняет кодировку, порядок и повторяющиеся значения остальных параметров."
+    ]
+  },
+  {
+    "version": "1.3.2",
+    "en": [
+      "Chat reports a failed request once and lets you retry if the provider is offline or returns an empty reply. Quick text actions keep the original text on failure.",
+      "Stop cancels a network request even while chat is connecting. Late replies no longer change the next answer.",
+      "Ask about my screen checks attachment limits before you select a region. If capture fails to start, Island returns to your draft.",
+      "Editing text stops an active AI transformation so a late reply cannot overwrite your changes. Text tools keep the result in the editor if copying fails."
+    ],
+    "ru": [
+      "Чат сообщает об ошибке один раз и позволяет повторить запрос, если сервис недоступен или ответ пуст. При сбое быстрых действий исходный текст сохраняется.",
+      "Кнопка остановки отменяет сетевой запрос даже во время подключения. Запоздалые ответы не меняют следующий ответ.",
+      "Перед выделением области экрана остров проверяет лимит вложений. Если не удаётся начать захват экрана, остров возвращает вас к черновику.",
+      "При ручном редактировании текста обработка ИИ останавливается, чтобы ответ не затёр ваши правки. При ошибке копирования результат остаётся в редакторе."
+    ]
+  },
+  {
     "version": "1.3.1",
     "en": [
       "Island yields to Settings while you use its controls, minimize the window or restore it from the taskbar.",

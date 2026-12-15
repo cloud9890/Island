@@ -35,6 +35,7 @@ pub mod record_audio;
 pub mod recorder;
 pub mod spectrum;
 pub mod secrets;
+mod settings_window;
 pub mod sse;
 pub mod state;
 pub mod steam;
@@ -76,6 +77,7 @@ pub fn run() {
                 .try_state::<state::AppState>()
                 .map(|s| s.settings.lock().offset_x)
                 .unwrap_or(0);
+            settings_window::request_panel(app);
             win::position_island_window(&app, offset_x);
             let _ = app.emit("island:toggle", serde_json::json!({ "tab": serde_json::Value::Null }));
         }))
@@ -90,10 +92,7 @@ pub fn run() {
                 api.prevent_close();
                 let app = window.app_handle();
                 match lbl {
-                    "settings" => {
-                        hotkeys::set_recording(app, false);
-                        win::hide_managed_window(app, "settings");
-                    }
+                    "settings" => settings_window::close(window),
                     "editor" => {
                         win::hide_managed_window(app, "editor");
                     }
@@ -110,12 +109,6 @@ pub fn run() {
                     }
                     _ => {}
                 }
-            } else if window.label() == "settings" && matches!(event,
-                tauri::WindowEvent::Focused(true)
-                | tauri::WindowEvent::Resized(tauri::PhysicalSize { width: 0, height: 0 })
-            ) {
-                // Also cover taskbar restores and native minimize, which bypass open_settings.
-                win::yield_to_settings(window.app_handle());
             } else if let tauri::WindowEvent::Focused(false) = event {
                 let lbl = window.label();
                 if lbl == "settings" {
@@ -173,7 +166,7 @@ pub fn run() {
                     windows::Win32::System::Threading::GetCurrentThreadId(),
                 );
             }
-            win::register_settings_window(&handle);
+            settings_window::register(&handle)?;
             for lbl in ["island", "overlay", "snow"] {
                 if let Some(w) = app.get_webview_window(lbl) {
                     let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
@@ -230,15 +223,17 @@ pub fn run() {
                         ..
                     } = event
                     {
+                        settings_window::request_panel(tray.app_handle());
                         let _ = tray.app_handle().emit("island:toggle", serde_json::json!({ "tab": serde_json::Value::Null }));
                     }
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle" => {
+                        settings_window::request_panel(app);
                         let _ = app.emit("island:toggle", serde_json::json!({ "tab": serde_json::Value::Null }));
                     }
                     "settings" => {
-                        win::show_settings_window(app, None);
+                        let _ = settings_window::open(app, None);
                     }
                     "quit" => app.exit(0),
                     _ => {}

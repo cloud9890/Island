@@ -1,7 +1,7 @@
 //! Module `src/win.rs` — Win32/DWM window placement, click-through, fullscreen detection, hotkeys, and indicators.
 
 use chrono::Datelike;
-use crate::state::AppState;
+use crate::{settings_window, state::AppState};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -30,7 +30,6 @@ static LAYERED_ALPHA_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PENDING_STYLE_SYNC: AtomicBool = AtomicBool::new(false);
 static PENDING_SNOW_STYLE_SYNC: AtomicBool = AtomicBool::new(false);
 static SNOW_HWND_RAW: AtomicIsize = AtomicIsize::new(0);
-static SETTINGS_HWND_RAW: AtomicIsize = AtomicIsize::new(0);
 static FOCUS_GRACE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetAncestor, GetClassNameW, GetCursorPos,
@@ -39,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, ASFW_ANY, GA_ROOT, GWL_EXSTYLE, GW_OWNER, HWND_TOPMOST, LWA_ALPHA, SM_CXSCREEN,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
-    SW_SHOW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
@@ -436,9 +435,16 @@ pub fn position_island_window(app: &AppHandle, offset_x: i32) {
             let x = mon_x + ((screen_w - phys_w) / 2) + phys_off;
             let _ = win.set_position(tauri::PhysicalPosition::new(x, mon_y));
             configure_floating_window(&win);
-            if !win.is_visible().unwrap_or(false) {
+            // Initialize tao's visibility flag at startup. Subsequent temporary
+            // hides use ShowWindow so a restore never activates the panel.
+            let state = app_c.state::<AppState>();
+            if !settings_window::blocks_panel()
+                && !state.island_hidden.load(Ordering::SeqCst)
+                && !win.is_visible().unwrap_or(false)
+            {
                 let _ = win.show();
             }
+            sync_island_visibility(app_c);
             if let Ok(hwnd) = win.hwnd() {
                 unsafe {
                     let _ = SetWindowPos(
@@ -452,7 +458,6 @@ pub fn position_island_window(app: &AppHandle, offset_x: i32) {
                     );
                 }
             }
-            apply_island_style_now(app_c);
             let app_post = app_c.clone();
             let _ = app_c.run_on_main_thread(move || {
                 schedule_island_style_sync(&app_post);
@@ -520,7 +525,8 @@ pub fn apply_island_style_now(app: &AppHandle) {
             // Keep WS_EX_LAYERED permanently on the transparent DirectComposition window so DWM
             // never destroys/recreates the visual tree on hover and WS_EX_TRANSPARENT hit-test
             // pass-through always stays responsive.
-            let next = compute_island_ex_style(ex, ignore || hidden || settings_has_input(), through, focus_held);
+            let suspended = hidden || settings_window::blocks_panel();
+            let next = compute_island_ex_style(ex, ignore || suspended, through, focus_held && !suspended);
             if next != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
                 let _ = SetWindowPos(
@@ -563,6 +569,15 @@ pub fn schedule_island_style_sync(app: &AppHandle) {
 }
 
 fn apply_island_focus_now(app_c: &AppHandle) {
+    // A request from the panel can already be queued when Settings opens.
+    let state = app_c.state::<AppState>();
+    if settings_window::blocks_panel() || state.island_hidden.load(Ordering::SeqCst) {
+        release_island_focus(app_c);
+        return;
+    }
+    if !state.focus_held.load(Ordering::SeqCst) {
+        return;
+    }
     if let Some(win) = app_c.get_webview_window("island") {
         apply_island_style_now(app_c);
         if let Ok(hwnd) = win.hwnd() {
@@ -639,39 +654,39 @@ pub fn release_island_focus(app: &AppHandle) {
     schedule_island_style_sync(app);
 }
 
-// The Settings window is persistent (close hides it). Cache its handle on the
-// UI thread so the cursor worker never needs to wait on WebView2 for this check.
-pub fn register_settings_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("settings") {
-        if let Ok(hwnd) = window.hwnd() {
-            SETTINGS_HWND_RAW.store(hwnd.0 as isize, Ordering::SeqCst);
-        }
+// One UI-thread visibility decision for positioning, user hide/show, and
+// Settings. Use the real HWND and never activate the panel on return.
+pub(crate) fn sync_island_visibility(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let hwnd = HWND(state.island_hwnd_raw.load(Ordering::SeqCst) as *mut _);
+    if hwnd.0.is_null() {
+        return;
     }
-}
-
-fn settings_has_input() -> bool {
-    let settings = HWND(SETTINGS_HWND_RAW.load(Ordering::SeqCst) as *mut _);
-    unsafe {
-        let fg = GetForegroundWindow();
-        !settings.0.is_null()
-            && !fg.0.is_null()
-            && (fg == settings
-                || GetAncestor(fg, windows::Win32::UI::WindowsAndMessaging::GA_ROOTOWNER) == settings)
-            && IsWindowVisible(settings).as_bool()
-            && !IsIconic(settings).as_bool()
-    }
-}
-
-pub fn yield_to_settings(app: &AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() {
+    let hide = state.island_hidden.load(Ordering::SeqCst) || settings_window::blocks_panel();
+    if hide {
         state.ignore_cursor.store(true, Ordering::SeqCst);
-        if state.is_hovered.swap(false, Ordering::SeqCst) {
-            let _ = app.emit("hover", false);
+    }
+    apply_island_style_now(app);
+    unsafe {
+        if IsWindowVisible(hwnd).as_bool() == hide {
+            let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
+    }
+}
+
+pub(crate) fn suspend_island_input(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.ignore_cursor.store(true, Ordering::SeqCst);
+    {
+        let mut bounds = state.last_rect.lock();
+        bounds.current = bounds.folded;
+    }
+    PREV_OUTSIDE_CLICK_DOWN.store(false, Ordering::SeqCst);
+    if state.is_hovered.swap(false, Ordering::SeqCst) {
+        let _ = app.emit("hover", false);
     }
     release_island_focus(app);
     let _ = app.emit("island:force-close", true);
-    schedule_island_style_sync(app);
 }
 
 fn apply_show_managed_window(app: &AppHandle, label: &str) {
@@ -768,9 +783,6 @@ fn apply_hide_managed_window(app: &AppHandle, label: &str) {
             }
         }
     }
-    if label == "settings" {
-        schedule_island_style_sync(app);
-    }
 }
 
 pub fn hide_managed_window(app: &AppHandle, label: &str) {
@@ -780,18 +792,6 @@ pub fn hide_managed_window(app: &AppHandle, label: &str) {
         let app_c = app.clone();
         let label_owned = label.to_string();
         let _ = app.run_on_main_thread(move || apply_hide_managed_window(&app_c, &label_owned));
-    }
-}
-
-pub fn show_settings_window(app: &AppHandle, section: Option<String>) {
-    if let Some(st) = app.try_state::<AppState>() {
-        *st.settings_target.lock() = section.clone();
-    }
-    yield_to_settings(app);
-    crate::ai::hide_embedded_webai_on_main(app);
-    show_managed_window(app, "settings");
-    if let Some(sec) = section {
-        let _ = app.emit("settings:goto", sec);
     }
 }
 
@@ -917,7 +917,7 @@ impl CursorProximityTracker {
             return;
         };
         let fullscreen_peek_edge = state.fullscreen_peek_edge.load(Ordering::SeqCst);
-        let (rx, ry, rw, rh, exp, tucked, force_through) = *state.last_rect.lock();
+        let (rx, ry, rw, rh, exp, tucked, force_through) = state.last_rect.lock().current;
         let (cx, cy) = cursor_pos();
         let inside = state.is_hovered.load(Ordering::SeqCst);
 
@@ -1007,16 +1007,15 @@ pub fn sync_cursor_hit_test(app: &AppHandle, state: &AppState) {
         return;
     };
     let hidden = state.island_hidden.load(Ordering::SeqCst);
-    // Native Settings and its dialogs own input. Hovering over the pill while
-    // navigating the title bar must not expand a topmost panel over them.
-    let should_ignore = if hidden || settings_has_input() {
+    let suspended = hidden || settings_window::blocks_panel();
+    let should_ignore = if suspended {
         if state.is_hovered.swap(false, Ordering::SeqCst) {
             let _ = app.emit("hover", false);
         }
         PREV_OUTSIDE_CLICK_DOWN.store(false, Ordering::SeqCst);
         true
     } else {
-        let (rx, ry, rw, rh, exp, _tck, force_through) = *state.last_rect.lock();
+        let (rx, ry, rw, rh, exp, _tck, force_through) = state.last_rect.lock().current;
         let (cx, cy) = cursor_pos();
         // Generous cushion around open cards avoids edge-corner jitter and premature folding.
         let pad = if exp { 14.0 } else { 6.0 };
@@ -1067,7 +1066,7 @@ pub fn sync_cursor_hit_test(app: &AppHandle, state: &AppState) {
     let actual_ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
     let through_mode = state.through_mode.load(Ordering::SeqCst);
     let focus_held = state.focus_held.load(Ordering::SeqCst);
-    let expected_ex = compute_island_ex_style(actual_ex, should_ignore, through_mode, focus_held);
+    let expected_ex = compute_island_ex_style(actual_ex, should_ignore, through_mode, focus_held && !suspended);
     if should_ignore != prev_ignore || island_ex_style_needs_sync(actual_ex, expected_ex) {
         schedule_island_style_sync(app);
     }
@@ -1491,9 +1490,12 @@ pub fn spawn_background_monitors(app: AppHandle) {
             std::thread::sleep(std::time::Duration::from_millis(16));
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(state) = app_ptr.try_state::<AppState>() {
+                    settings_window::observe(&app_ptr, &state);
                     sync_cursor_hit_test(&app_ptr, &state);
                     let fs = state.fullscreen_active.load(Ordering::SeqCst);
-                    proximity.tick(&app_ptr, &state, fs);
+                    if !settings_window::blocks_panel() {
+                        proximity.tick(&app_ptr, &state, fs);
+                    }
                 }
             }));
         }
@@ -1554,7 +1556,7 @@ pub fn spawn_background_monitors(app: AppHandle) {
                             }
                             let (hide_apps, keep_apps, hide_only_under, island_bottom_css, scale_pct) = {
                                 let s = state.settings.lock();
-                                let lr = *state.last_rect.lock();
+                                let lr = state.last_rect.lock().current;
                                 (
                                     s.hide_for_apps.clone(),
                                     s.keep_for_apps.clone(),

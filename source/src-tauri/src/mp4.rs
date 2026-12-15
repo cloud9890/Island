@@ -34,12 +34,24 @@ pub struct Mp4 {
     writer: IMFSinkWriter,
     _runtime: Runtime,
     stream: u32,
+    audio_stream: Option<u32>,
     width: usize,
     height: usize,
 }
 
 impl Mp4 {
     pub fn new(path: &Path, width: u32, height: u32, fps: u32, high: bool) -> Result<Self> {
+        Self::open(path, width, height, fps, high, false)
+    }
+
+    pub fn open(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        high: bool,
+        audio: bool,
+    ) -> Result<Self> {
         let runtime = Runtime::start()?;
         let w = width.next_multiple_of(2);
         let h = height.next_multiple_of(2);
@@ -62,11 +74,33 @@ impl Mp4 {
             input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4)?;
             writer.SetInputMediaType(stream, &input, None)?;
+            let audio_stream = if audio {
+                let pcm = MFCreateMediaType()?;
+                let aac = MFCreateMediaType()?;
+                for media in [&pcm, &aac] {
+                    media.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                    media.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                    media.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
+                    media.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                }
+                pcm.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+                pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+                pcm.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192_000)?;
+                aac.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+                aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 20_000)?;
+                aac.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+                let index = writer.AddStream(&aac)?;
+                writer.SetInputMediaType(index, &pcm, None)?;
+                Some(index)
+            } else {
+                None
+            };
             writer.BeginWriting()?;
             Ok(Self {
                 writer,
                 _runtime: runtime,
                 stream,
+                audio_stream,
                 width: width as usize,
                 height: height as usize,
             })
@@ -83,7 +117,6 @@ impl Mp4 {
             buffer.Lock(&mut ptr, None, None)?;
             // MF RGB32 uses BGRA byte order. Pad odd dimensions for H.264.
             let dst = std::slice::from_raw_parts_mut(ptr, len);
-            dst.fill(0);
             for (src, row) in rgba
                 .chunks_exact(self.width * 4)
                 .zip(dst.chunks_exact_mut(stride))
@@ -91,6 +124,13 @@ impl Mp4 {
                 for (pixel, target) in src.chunks_exact(4).zip(row.chunks_exact_mut(4)) {
                     target.copy_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
                 }
+                // Extend the selected edge instead of adding a black border.
+                if self.width % 2 != 0 {
+                    row.copy_within(stride - 8..stride - 4, stride - 4);
+                }
+            }
+            if self.height % 2 != 0 {
+                dst.copy_within(len - 2 * stride..len - stride, len - stride);
             }
             buffer.Unlock()?;
             buffer.SetCurrentLength(len as u32)?;
@@ -99,6 +139,32 @@ impl Mp4 {
             sample.SetSampleTime(time)?;
             sample.SetSampleDuration(duration)?;
             self.writer.WriteSample(self.stream, &sample)
+        }
+    }
+
+    /// Interleaved stereo PCM. Derive both endpoints from absolute frame
+    /// counts so rounding cannot accumulate over a long recording.
+    pub fn audio(&self, first: u64, frames: &[[i16; 2]]) -> Result<()> {
+        let index = self
+            .audio_stream
+            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let len = std::mem::size_of_val(frames);
+        let ticks = |n: u64| (n * 10_000_000 / 48_000) as i64;
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(len as u32)?;
+            let mut ptr = std::ptr::null_mut();
+            buffer.Lock(&mut ptr, None, None)?;
+            std::ptr::copy_nonoverlapping(frames.as_ptr().cast::<u8>(), ptr, len);
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(len as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(ticks(first))?;
+            sample.SetSampleDuration(ticks(first + frames.len() as u64) - ticks(first))?;
+            self.writer.WriteSample(index, &sample)
         }
     }
 

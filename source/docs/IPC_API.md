@@ -1,8 +1,24 @@
-# Island (`v1.3.1`) — Tauri v2 IPC Contract
+# Island (`v1.3.6`) — Tauri v2 IPC Contract
 
 The tables document IPC commands and events used by the frontend bundles in `source/dist/assets`.
 
 > The table lists the JavaScript wrappers. In this working copy, files_held defaults to the shelf and accepts an optional paths array. It returns objects with path and processes. Recording failures emit record:error with a message, and record:done is reserved for finalized files. Update commands return a configuration error when no signed release channel was supplied at build time.
+
+## MP4 audio in 1.3.4
+
+`recordingSound` accepts `none` (default), `system`, `mic` and `both`. For record mode, `overlay:start` includes the saved `format` and `sound`. The selector displays the current source. `record_begin` uses the saved sound setting for MP4 and forces `none` for GIF. The `record:started` payload includes `startedAt`, `format` and the effective `sound`.
+
+The recorder uses Windows shared-mode loopback for the default playback device and shared-mode input for the default microphone. It aligns stereo PCM packets using the Windows performance counter and encodes one 48 kHz AAC track. Combined mode gives each source half gain. A failure to open a selected device emits `record:error`.
+
+## Recording in 1.3.3
+
+The overlay sends normalized edges as a start and span on each axis. The recorder rounds the start and end to physical pixels. `record:started` sets the timer after encoder setup. The first `record_stop` timestamps the end of the recording and wakes the worker. `record:done.durationMs` excludes time spent saving the file. GIF stores durations in hundredths of a second, and MP4 pads odd frame dimensions to even sizes by extending the last row or column.
+
+## Chat requests in 1.3.2
+
+`ai_chat` and `ai_run` stream `ai:chunk` events. A provider failure emits `ai:error` and rejects the command. The frontend handles the first terminal signal for each request ID and releases its listeners. An empty reply offers Retry in chat and leaves the clipboard unchanged in quick actions.
+
+`ai_cancel` stops waiting for the current HTTP request, including connection and response reads. Cancellation closes the UI immediately. A local CLI process already running can finish independently and its result is discarded.
 
 ## Release history in 1.3.1
 

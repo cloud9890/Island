@@ -4,7 +4,6 @@ use crate::attach::load_attachment_record;
 use crate::state::AppState;
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -408,92 +407,117 @@ pub async fn ai_chat(
 ) -> Result<Value, String> {
     let req_id = id.unwrap_or_else(|| json!(AppState::gen_token()));
     let cancel_key = req_id.to_string();
-    let cancel = Arc::new(AtomicBool::new(false));
-    state.ai_cancels.lock().insert(cancel_key.clone(), cancel.clone());
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut active = state.ai_cancels.lock();
+        if active.contains_key(&cancel_key) {
+            return Err("A chat request with this ID is already running.".into());
+        }
+        active.insert(cancel_key.clone(), cancel.clone());
+    }
 
+    // Drop the HTTP future on Stop, including during connection and body reads.
+    // A CLI process already running on a blocking worker can still finish on its own.
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel.notified() => None,
+        result = request_chat(&app, &state, &req_id, messages.unwrap_or_default()) => Some(result),
+    };
+    state.ai_cancels.lock().remove(&cancel_key);
+    match outcome {
+        Some(Err(message)) => {
+            let _ = app.emit("ai:error", json!({ "id": req_id, "message": message }));
+            Err(message)
+        }
+        Some(Ok(text)) => {
+            let _ = app.emit("ai:done", &req_id);
+            Ok(json!({ "id": req_id, "text": text }))
+        }
+        None => {
+            let _ = app.emit("ai:done", &req_id);
+            Ok(json!({ "id": req_id, "cancelled": true }))
+        }
+    }
+}
+
+// Some providers report errors inside an HTTP 200 response or an SSE data event.
+fn check_provider_error(body: &Value) -> Result<(), String> {
+    if let Some(error) = body.get("error").filter(|v| !v.is_null() && v.as_bool() != Some(false)) {
+        let message = error.get("message").and_then(Value::as_str)
+            .or_else(|| error.as_str())
+            .or_else(|| body.get("message").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("The AI provider returned an error.");
+        return Err(message.chars().take(500).collect());
+    }
+    Ok(())
+}
+
+fn chat_transport_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        "The AI provider took too long to respond. Try again.".into()
+    } else if error.is_connect() {
+        "Can't reach the AI provider. Check the server and its address in Settings → AI, then retry.".into()
+    } else {
+        error.without_url().to_string()
+    }
+}
+
+async fn request_chat(
+    app: &AppHandle,
+    state: &AppState,
+    req_id: &Value,
+    messages: Vec<Value>,
+) -> Result<String, String> {
     let (base, model, proxy) = {
         let s = state.settings.lock();
         (s.ai_base_url.clone(), s.ai_model.clone(), s.ai_proxy.clone())
     };
     let key = state.kv_get("ai_api_key").unwrap_or_default();
-    let (eff_base, eff_model) = resolve_effective_backend(&state, &base, &model, &key).await;
-    let expanded = expand_messages(&state, messages.unwrap_or_default());
+    let (eff_base, eff_model) = resolve_effective_backend(state, &base, &model, &key).await;
+    let expanded = expand_messages(state, messages);
+    let emit_text = |text: &str| {
+        if !text.is_empty() {
+            let _ = app.emit("ai:chunk", json!({ "id": req_id, "text": text }));
+        }
+    };
 
     if let Some(cli) = eff_base.strip_prefix("cli:") {
         let prompt = flatten_messages_for_cli(&expanded);
-        let res = run_cli_chat(cli.trim(), &eff_model, &prompt).await;
-        state.ai_cancels.lock().remove(&cancel_key);
-        if cancel.load(Ordering::SeqCst) {
-            let _ = app.emit("ai:done", req_id.clone());
-            return Ok(json!({ "id": req_id, "cancelled": true }));
-        }
-        return match res {
-            Ok(text) => {
-                let _ = app.emit("ai:chunk", json!({ "id": req_id, "text": text }));
-                let _ = app.emit("ai:done", req_id.clone());
-                Ok(json!({ "id": req_id, "text": text }))
-            }
-            Err(err) => {
-                let _ = app.emit("ai:error", json!({ "id": req_id, "message": err }));
-                Err(err)
-            }
-        };
+        let text = run_cli_chat(cli.trim(), &eff_model, &prompt).await?;
+        emit_text(&text);
+        return Ok(text);
     }
 
     if eff_base.is_empty() || (key.trim().is_empty() && !is_local_ai_url(&eff_base)) {
-        state.ai_cancels.lock().remove(&cancel_key);
-        let msg = "Configure your AI provider, model, and API key in Settings → AI (or pick Gemini, DeepSeek, or ChatGPT above).";
-        let _ = app.emit("ai:error", json!({ "id": req_id, "message": msg }));
-        return Err(msg.into());
+        return Err("Configure your AI provider, model, and API key in Settings → AI (or pick Gemini, DeepSeek, or ChatGPT above).".into());
     }
     if eff_model.is_empty() {
-        state.ai_cancels.lock().remove(&cancel_key);
-        let msg = "Select or enter an AI model in Settings → AI.";
-        let _ = app.emit("ai:error", json!({ "id": req_id, "message": msg }));
-        return Err(msg.into());
+        return Err("Select or enter an AI model in Settings → AI.".into());
     }
 
-    let client = match build_client(&proxy) {
-        Ok(c) => c,
-        Err(e) => {
-            state.ai_cancels.lock().remove(&cancel_key);
-            let _ = app.emit("ai:error", json!({ "id": req_id, "message": e }));
-            return Err(e);
-        }
-    };
+    let client = build_client(&proxy)?;
     let url = format!("{}/chat/completions", eff_base.trim_end_matches('/'));
     let mut req = client.post(url);
     if !key.trim().is_empty() {
         req = req.bearer_auth(key);
     }
-    let resp = req
+    let mut response = req
         .json(&json!({
             "model": eff_model,
             "messages": expanded,
             "stream": true
         }))
         .send()
-        .await;
-
-    let mut r = match resp {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => {
-            state.ai_cancels.lock().remove(&cancel_key);
-            let st = r.status();
-            let raw = r.text().await.unwrap_or_default();
-            let err = format_ai_http_error(st, &raw);
-            let _ = app.emit("ai:error", json!({ "id": req_id, "message": err }));
-            return Err(err);
-        }
-        Err(e) => {
-            state.ai_cancels.lock().remove(&cancel_key);
-            let msg = e.to_string();
-            let _ = app.emit("ai:error", json!({ "id": req_id, "message": msg }));
-            return Err(msg);
-        }
-    };
-
-    let content_type = r
+        .await
+        .map_err(chat_transport_error)?;
+    let status = response.status();
+    if !status.is_success() {
+        let raw = response.text().await.unwrap_or_default();
+        return Err(format_ai_http_error(status, &raw));
+    }
+    let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -501,91 +525,45 @@ pub async fn ai_chat(
         .to_ascii_lowercase();
 
     if content_type.contains("application/json") && !content_type.contains("event-stream") {
-        let body: Value = match r.json().await {
-            Ok(b) => b,
-            Err(e) => {
-                state.ai_cancels.lock().remove(&cancel_key);
-                let msg = e.to_string();
-                let _ = app.emit("ai:error", json!({ "id": req_id, "message": msg }));
-                return Err(msg);
-            }
-        };
-        state.ai_cancels.lock().remove(&cancel_key);
-        let text = body
-            .pointer("/choices/0/message/content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let _ = app.emit("ai:chunk", json!({ "id": req_id, "text": text }));
-        let _ = app.emit("ai:done", req_id.clone());
-        return Ok(json!({ "id": req_id, "text": text }));
+        let body: Value = response.json().await.map_err(chat_transport_error)?;
+        check_provider_error(&body)?;
+        let text = body.pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        emit_text(text);
+        return Ok(text.to_owned());
     }
 
     let mut full_text = String::new();
     let mut sse_lines = crate::sse::Lines::default();
-    'stream: loop {
-        if cancel.load(Ordering::SeqCst) {
-            state.ai_cancels.lock().remove(&cancel_key);
-            let _ = app.emit("ai:done", req_id.clone());
-            return Ok(json!({ "id": req_id, "cancelled": true }));
-        }
-        let next_chunk = tokio::select! {
-            chunk = r.chunk() => chunk,
-            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => continue,
-        };
-        match next_chunk {
-            Ok(Some(bytes)) => {
-                let lines = match sse_lines.push(&bytes) {
-                    Ok(lines) => lines,
-                    Err(message) => {
-                        state.ai_cancels.lock().remove(&cancel_key);
-                        let _ = app.emit("ai:error", json!({ "id": req_id, "message": message }));
-                        return Err(message);
-                    }
-                };
-                for line in lines {
-                    if let Some(data) = line.strip_prefix("data:") {
-                        let payload = data.trim();
-                        if payload == "[DONE]" { break 'stream; }
-                        if payload.is_empty() {
-                            continue;
-                        }
-                        if let Ok(j) = serde_json::from_str::<Value>(payload) {
-                            if let Some(delta) = j
-                                .pointer("/choices/0/delta/content")
-                                .or_else(|| j.pointer("/choices/0/message/content"))
-                                .and_then(|v| v.as_str())
-                            {
-                                if !delta.is_empty() {
-                                    full_text.push_str(delta);
-                                    let _ = app.emit("ai:chunk", json!({ "id": req_id, "text": delta }));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(None) => break,
-            Err(e) => {
-                state.ai_cancels.lock().remove(&cancel_key);
-                let msg = e.to_string();
-                let _ = app.emit("ai:error", json!({ "id": req_id, "message": msg }));
-                return Err(msg);
+    loop {
+        let bytes = response.chunk().await.map_err(chat_transport_error)?;
+        // Finish a final data line even if the connection ended without a newline.
+        for line in sse_lines.push(bytes.as_deref().unwrap_or(b"\n"))? {
+            let Some(data) = line.strip_prefix("data:") else { continue };
+            let payload = data.trim();
+            if payload == "[DONE]" { return Ok(full_text); }
+            if payload.is_empty() { continue; }
+            let Ok(body) = serde_json::from_str::<Value>(payload) else { continue };
+            check_provider_error(&body)?;
+            if let Some(delta) = body.pointer("/choices/0/delta/content")
+                .or_else(|| body.pointer("/choices/0/message/content"))
+                .and_then(Value::as_str)
+            {
+                full_text.push_str(delta);
+                emit_text(delta);
             }
         }
+        if bytes.is_none() { return Ok(full_text); }
     }
-
-    state.ai_cancels.lock().remove(&cancel_key);
-    let _ = app.emit("ai:done", req_id.clone());
-    Ok(json!({ "id": req_id, "text": full_text }))
 }
 
 #[tauri::command]
 pub async fn ai_cancel(state: State<'_, AppState>, id: Option<Value>) -> Result<bool, String> {
     if let Some(req_id) = id {
         let cancel_key = req_id.to_string();
-        if let Some(flag) = state.ai_cancels.lock().get(&cancel_key) {
-            flag.store(true, Ordering::SeqCst);
+        if let Some(cancel) = state.ai_cancels.lock().get(&cancel_key) {
+            cancel.notify_one();
         }
     }
     Ok(true)

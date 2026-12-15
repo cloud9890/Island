@@ -2,7 +2,24 @@
 
 Island is a Windows desktop utility built with Rust, Tauri 2 and WebView2. Its floating panel brings together media controls, a file shelf, screen capture and recording, clipboard tools, screen questions and live coding agent activity.
 
-Version **1.3.1** includes a Settings window input fix and offline release history. See the [release notes](source/releases.json) and [desktop test report](TEST-REPORT-1.3.1.md) for coverage and known issues.
+[Download Island 1.3.6 for Windows x64](https://github.com/cloud9890/Island/releases/tag/v1.3.6) as an installer or a portable ZIP.
+
+Version **1.3.6** puts live previews beside the controls in wide Settings windows. Version **1.3.5** separates Settings from the floating panel and adds smoother transitions. Version **1.3.4** adds computer and microphone audio to MP4 screen recordings. See the [release notes](source/releases.json) and [audio verification report](TEST-REPORT-1.3.4.md).
+
+## Record with sound
+
+Open **Island Settings → Clipboard**, set **Screen recording format** to **MP4**, then choose **Sound in the recording**.
+
+| Selection | MP4 audio |
+| --- | --- |
+| No sound (default) | Video only |
+| Computer | Playback from the default Windows output |
+| Microphone | Input from the default Windows microphone |
+| Computer + mic | Both sources mixed into one stereo track |
+
+Press **Ctrl+Alt+R** (default) to open the selector. Check the sound label before dragging over a region. A click records the full virtual desktop. Press the shortcut again to stop and save. GIF recordings are always silent.
+
+The app uses the default devices at recording start. If a selected device is unavailable, check the Windows defaults and microphone permissions before trying again. Headphones help prevent speaker sound from also reaching the microphone.
 
 ## Build on Windows x64
 
@@ -22,7 +39,7 @@ The script checks release history, validates JavaScript, runs the Node and Rust 
 | Output | Purpose |
 | --- | --- |
 | `app/Island.exe` | Portable app. Keep `portable.txt` next to the executable to store data in `app/runtime-data/`. |
-| `app/Island-1.3.1-Setup.exe` | Per-user Windows installer. |
+| `app/Island-1.3.6-Setup.exe` | Per-user Windows installer. |
 
 Island allows one running instance. Exit the installed copy through its menu before launching the portable build.
 

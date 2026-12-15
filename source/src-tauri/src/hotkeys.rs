@@ -681,6 +681,12 @@ async fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    if matches!(&action, HotkeyAction::Setting(
+        SettingHotkeyKind::Toggle | SettingHotkeyKind::Palette | SettingHotkeyKind::Chat
+        | SettingHotkeyKind::Clipboard | SettingHotkeyKind::WebAi
+    )) {
+        crate::settings_window::request_panel(app);
+    }
     match action {
         HotkeyAction::Setting(kind) => match kind {
             SettingHotkeyKind::Toggle => {

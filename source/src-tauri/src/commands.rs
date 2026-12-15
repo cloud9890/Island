@@ -45,7 +45,18 @@ pub async fn report_island_rect(
     let exp = expanded.unwrap_or(false);
     let tck = tucked.unwrap_or(false);
     let thr = through.unwrap_or(false);
-    *state.last_rect.lock() = (rx, ry, rw, rh, exp, tck, thr);
+    {
+        let mut bounds = state.last_rect.lock();
+        if exp && crate::settings_window::blocks_panel() {
+            drop(bounds);
+            let _ = app.emit("island:force-close", true);
+            return Ok(false);
+        }
+        bounds.current = (rx, ry, rw, rh, exp, tck, thr);
+        if !exp {
+            bounds.folded = bounds.current;
+        }
+    }
     if !exp {
         crate::win::release_island_focus(&app);
         crate::ai::hide_embedded_webai_on_main(&app);
@@ -83,34 +94,13 @@ pub async fn set_island_hidden(
     let h = hidden.unwrap_or(false);
     state.island_hidden.store(h, Ordering::SeqCst);
     let app_c = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(win) = app_c.get_webview_window("island") {
-            if h {
-                crate::win::release_island_focus(&app_c);
-                crate::ai::hide_embedded_webai_on_main(&app_c);
-                let _ = win.hide();
-                if let Ok(hwnd) = win.hwnd() {
-                    unsafe {
-                        let hwnd = windows::Win32::Foundation::HWND(hwnd.0);
-                        if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() {
-                            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                                hwnd,
-                                windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                            );
-                        }
-                    }
-                }
-                crate::win::schedule_island_style_sync(&app_c);
-            } else {
-                let _ = win.show();
-                crate::win::schedule_island_style_sync(&app_c);
-                let app_post = app_c.clone();
-                let _ = app_c.run_on_main_thread(move || {
-                    crate::win::schedule_island_style_sync(&app_post);
-                });
-            }
+    app.run_on_main_thread(move || {
+        if app_c.state::<AppState>().island_hidden.load(Ordering::SeqCst) {
+            crate::win::release_island_focus(&app_c);
+            crate::ai::hide_embedded_webai_on_main(&app_c);
         }
-    });
+        crate::win::sync_island_visibility(&app_c);
+    }).map_err(|e| e.to_string())?;
     Ok(h)
 }
 
@@ -178,6 +168,7 @@ pub async fn auto_hide_toggle(app: AppHandle, state: State<'_, AppState>) -> Res
 
 #[tauri::command]
 pub async fn toggle(app: AppHandle) -> Result<bool, String> {
+    crate::settings_window::request_panel(&app);
     let _ = app.emit("island:toggle", json!({ "tab": Value::Null }));
     Ok(true)
 }
@@ -300,7 +291,7 @@ pub async fn open_settings(
     _state: State<'_, AppState>,
     section: Option<String>,
 ) -> Result<bool, String> {
-    crate::win::show_settings_window(&app, section);
+    crate::settings_window::open(&app, section).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
