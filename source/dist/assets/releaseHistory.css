@@ -1,0 +1,28 @@
+.release-history {
+  padding: 16px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #ffffffc4;
+}
+.release-history h3, .release-history h4, .release-history summary {
+  color: #fff;
+  font-weight: 600;
+}
+.release-history h3 { font-size: 16px; display: flex; align-items: center; gap: 10px; }
+.release-history h3 span {
+  color: #b7c3ff;
+  font-size: 12px;
+  background: #8ea2ff21;
+  border-radius: 7px;
+  padding: 2px 8px;
+}
+.release-history ul { list-style: disc; padding-inline-start: 18px; margin-block: 10px 16px; }
+.release-history li + li { margin-top: 7px; }
+.release-history li::marker { color: #90a4ff; }
+.release-history h4 { font-size: 14px; margin: 20px 0 6px; }
+.release-history details { border-top: 1px solid #ffffff14; }
+.release-history summary { padding: 10px 4px; cursor: pointer; }
+.release-history summary::marker { color: #a6b5ff; }
+.release-history summary:hover { color: #c8d1ff; }
+.release-history summary:focus-visible { outline: 2px solid #a6b5ff; outline-offset: -2px; }
+.release-history details ul { margin-top: 0; }

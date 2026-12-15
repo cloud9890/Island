@@ -1,0 +1,222 @@
+// Island desktop tools. UI dependencies come from the existing WebView bundles.
+const tracking = /^(?:utm_.+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|gbraid|wbraid)$/i;
+
+function cleanLink(text) {
+  // Preserve the spelling and order of retained parameters, including signed values.
+  const hash = text.indexOf("#");
+  const base = hash < 0 ? text : text.slice(0, hash);
+  const query = base.indexOf("?");
+  if (query < 0) return text;
+  const kept = base.slice(query + 1).split("&").filter(pair => {
+    try { return !tracking.test(decodeURIComponent(pair.split("=", 1)[0])); }
+    catch { return true; }
+  });
+  return base.slice(0, query) + (kept.length ? "?" + kept.join("&") : "") + text.slice(base.length);
+}
+
+function jsonVersions(text) {
+  // Validate first, then reflow tokens without rounding integers or losing duplicate keys.
+  JSON.parse(text);
+  const tokens = text.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s"{}\[\],:]+/g);
+  let depth = 0, pretty = "";
+  const line = () => "\n" + "  ".repeat(depth);
+  for (const [i, token] of tokens.entries()) {
+    if (token === "{" || token === "[") {
+      pretty += token;
+      if (tokens[i + 1] === "}" || tokens[i + 1] === "]") continue;
+      if (++depth > 48) return [];
+      pretty += line();
+    } else if (token === "}" || token === "]") {
+      if (tokens[i - 1] !== "{" && tokens[i - 1] !== "[") {
+        --depth;
+        pretty += line();
+      }
+      pretty += token;
+    } else if (token === ",") pretty += "," + line();
+    else pretty += token === ":" ? ": " : token;
+    if (pretty.length > 524288) return [];
+  }
+  return [pretty, tokens.join("")];
+}
+
+export function clipboardActions(raw, tr) {
+  if (typeof raw !== "string" || raw.length > 65536) return [];
+  const text = raw.trim(), actions = [];
+  const offer = (label, value, swatch) => {
+    if (value && value !== raw) actions.push({ label, value, swatch });
+  };
+  if (/^https?:\/\/[^\s]+$/i.test(text)) {
+    try {
+      const url = new URL(text);
+      offer(tr("Чистая ссылка", "Clean link"), cleanLink(text));
+      offer(tr("Домен", "Domain"), url.hostname);
+    } catch { return []; }
+  } else if (/^#(?:[a-f\d]{3}|[a-f\d]{6})$/i.test(text)) {
+    const hex = text.length === 4 ? text.slice(1).replace(/./g, "$&$&") : text.slice(1);
+    const rgb = hex.match(/../g).map(n => parseInt(n, 16));
+    offer("RGB", "rgb(" + rgb.join(", ") + ")", text);
+  } else if (/^rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/i.test(text)) {
+    const rgb = text.match(/\d+/g).map(Number);
+    if (rgb.every(n => n <= 255)) {
+      const hex = "#" + rgb.map(n => n.toString(16).padStart(2, "0")).join("").toUpperCase();
+      offer("HEX", hex, hex);
+    }
+  } else if (/^[{[]/.test(text)) {
+    try {
+      const [pretty, compact] = jsonVersions(text);
+      offer(tr("Формат JSON", "Format JSON"), pretty);
+      offer(tr("Сжать JSON", "Minify JSON"), compact);
+    } catch { return []; }
+  } else if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(text)) {
+    offer(tr("Домен", "Domain"), text.split("@")[1]);
+  } else if (/^\+?[\d() .-]+$/.test(text) && /^\d{7,15}$/.test(text.replace(/\D/g, ""))) {
+    offer(tr("Номер без пробелов", "Clean number"), text.replace(/[^\d+]/g, ""));
+  } else {
+    offer(tr("Без лишних пробелов", "Trim spaces"), text.replace(/[ \t]+/g, " "));
+    if (/[\r\n]/.test(text)) offer(tr("В одну строку", "Single line"), text.replace(/\s+/g, " "));
+  }
+  return actions;
+}
+
+export function makeClipboard(React, api, tr) {
+  const h = React.createElement;
+  return function ClipboardActions({clip}) {
+    const [feedback, setFeedback] = React.useState("");
+    const timer = React.useRef();
+    React.useEffect(() => () => clearTimeout(timer.current), []);
+    const actions = React.useMemo(() => clip.kind === "text" ? clipboardActions(clip.text, tr) : [], [clip]);
+    if (!actions.length) return null;
+    async function copy(value) {
+      try {
+        await api.clipSetText(value);
+        setFeedback(tr("Скопировано", "Copied"));
+      } catch {
+        setFeedback(tr("Не удалось скопировать", "Copy failed"));
+      }
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setFeedback(""), 1800);
+    }
+    return h("div", {className:"desk-clip"},
+      h("span", null, tr("Копировать", "Copy")),
+      ...actions.map(({label, value, swatch}) => h("button", {
+        key:label, type:"button", title:value.slice(0, 250),
+        onClick:() => copy(value), "aria-label":tr("Копировать", "Copy") + " · " + label
+      }, swatch && h("i", {style:{backgroundColor:swatch}}), label)),
+      h("span", {role:"status"}, feedback)
+    );
+  };
+}
+
+const names = {claude:"Claude Code", codex:"Codex", opencode:"OpenCode"};
+
+export function activeSessions(sessions, now) {
+  // Mirror the retention windows in agents.rs between hook notifications.
+  return sessions.filter(s => now - s.updatedAt < (s.state === "done" ? 30000 : 1200000));
+}
+
+export function makeDeskTools(React, api, store, chat, tr, afterClose, setService) {
+  const h = React.createElement;
+  const error = reason => store.getState().pushPeek({kind:"error", message:String(reason)});
+  function showChat(dashboard) {
+    setService("island");
+    store.setState({agentBoard:dashboard});
+    store.getState().open("hotkey", "chat");
+  }
+  function ask() {
+    const state = chat.getState();
+    if (state.pending.filter(file => file.kind === "image").length >= 3) {
+      showChat(false);
+      state.say(tr("Удали одно из трёх изображений перед съёмкой.", "Remove one of the three images before capturing another."));
+      return;
+    }
+    store.getState().close();
+    afterClose(() => api.captureStart("ask").catch(error));
+  }
+  function receive(data) {
+    showChat(false);
+    const state = chat.getState();
+    state.say(tr("Проверь выделение и задай вопрос. Нужна модель с поддержкой изображений.",
+      "Review the selection and ask a question. Use a model that supports images."));
+    state.attachData(tr("Область.jpg", "Screen selection.jpg"), data);
+  }
+  function icon(path) {
+    return h("svg", {width:15, height:15, viewBox:"0 0 24 24", fill:"none", stroke:"currentColor",
+      strokeWidth:1.8, strokeLinecap:"round", strokeLinejoin:"round", "aria-hidden":true}, h("path", {d:path}));
+  }
+  function useSessions() {
+    const all = store(s => s.agents);
+    const [now, tick] = React.useState(Date.now);
+    React.useEffect(() => {
+      if (!all.length) return;
+      const timer = setInterval(() => tick(Date.now()), 5000);
+      return () => clearInterval(timer);
+    }, [all.length]);
+    return [activeSessions(all, now), now];
+  }
+  function Toolbar() {
+    const [sessions] = useSessions();
+    const waiting = sessions.filter(s => s.state === "waiting").length;
+    return h("div", {className:"desk-toolbar"},
+      h("button", {type:"button", onClick:ask, title:tr("Выделить область экрана", "Select a region to attach to chat")},
+        icon("M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m8 0h4a1 1 0 0 0 1-1v-4M8 9h8v6H8z"),
+        tr("Вопрос об экране", "Ask about my screen")),
+      h("button", {type:"button", onClick:() => store.setState({agentBoard:true})},
+        icon("M3 6h18v13H3zM7 10l3 2.5L7 15m6 0h4"),
+        tr("Агенты", "Agents"), sessions.length > 0 && h("b", {"data-waiting":waiting > 0}, sessions.length)));
+  }
+
+  function Dashboard() {
+    const [sessions, now] = useSessions();
+    const [filter, select] = React.useState("all");
+    const [connections, setConnections] = React.useState(null);
+    const [refresh, reload] = React.useState(0);
+    const enabled = store(s => s.settings?.agentsStatus !== false);
+    React.useEffect(() => {
+      let live = true;
+      const original = store.getState().agents;
+      api.agentsNow().then(list => {
+        if (live && store.getState().agents === original) store.setState({agents:list});
+      }).catch(() => {});
+      api.agentsConnections().then(info => { if (live) setConnections(info); })
+        .catch(() => { if (live) setConnections({}); });
+      const focus = () => reload(n => n + 1);
+      window.addEventListener("focus", focus);
+      return () => { live = false; window.removeEventListener("focus", focus); };
+    }, [refresh]);
+    const labels = {all:tr("Все","All"), waiting:tr("Ожидают","Waiting"), working:tr("В работе","Working"), done:tr("Готово","Done")};
+    const states = {on:tr("Подключён","Connected"), old:tr("Переподключить","Reconnect"),
+      missing:tr("Не установлен","Missing"), off:tr("Отключён","Off")};
+    const visible = filter === "all" ? sessions : sessions.filter(s => s.state === filter);
+    return h("section", {className:"desk-board", "aria-label":tr("Панель агентов","Agent dashboard")},
+      h("header", null,
+        h("button", {type:"button", onClick:() => store.setState({agentBoard:false})},
+          icon("M15 5l-7 7 7 7"), tr("Чат","Chat")),
+        h("strong", null, tr("ИИ-агенты","AI agents")),
+        h("button", {type:"button", onClick:() => {store.getState().close(); api.openSettings("events").catch(error);}},
+          tr("Настроить","Settings"))),
+      h("div", {className:"desk-filters"}, ...Object.entries(labels).map(([key,label]) =>
+        h("button", {key, type:"button", "aria-pressed":filter === key, onClick:() => select(key)},
+          label, h("b", null, key === "all" ? sessions.length : sessions.filter(s => s.state === key).length)))),
+      h("div", {className:"desk-list scroll-thin"},
+        visible.length ? visible.map(s => {
+          const seconds = Math.max(0, Math.floor((now - s.updatedAt) / 1000));
+          const age = seconds < 60 ? seconds + tr(" с","s") : Math.floor(seconds / 60) + tr(" мин","m");
+          return h("article", {key:s.id},
+            h("div", null, h("strong", null, s.project || names[s.agent] || s.agent),
+              h("span", {"data-state":s.state}, labels[s.state]), h("time", {title:new Date(s.updatedAt).toLocaleString()}, age)),
+            h("p", null, [s.project && (names[s.agent] || s.agent),s.message].filter(Boolean).join(" · ")));
+        }) : h("p", {className:"desk-empty"}, sessions.length
+          ? tr("Нет сеансов с этим статусом.", "No sessions with this status.")
+          : enabled ? tr("Запусти задачу в подключённом терминале.", "Start a task in a connected terminal to see it here.")
+          : tr("Включи ИИ-агентов в настройках живых событий.", "Enable AI agents in Live events settings."))),
+      h("footer", null, ...Object.entries(names).map(([id,name]) =>
+        h("div", {key:id}, name, h("span", {"data-state":connections?.[id]},
+          connections ? states[connections[id]] || tr("Нет данных","Unknown") : "…")))));
+  }
+  const imagePrompts = () => [
+    tr("Что здесь показано?", "Explain what I’m seeing"),
+    tr("Как исправить эту ошибку?", "How do I fix this error?"),
+    tr("Извлеки текст", "Extract the text")
+  ];
+  return {Toolbar, Dashboard, imagePrompts, ask, receive, showAgents:() => showChat(true)};
+}

@@ -1,0 +1,43 @@
+[
+  {
+    "version": "1.3.1",
+    "en": [
+      "Island yields to Settings while you use its controls, minimize the window or restore it from the taskbar.",
+      "Updates now shows what changed in this version and keeps previous release notes available offline."
+    ],
+    "ru": [
+      "Когда настройки активны, остров не перехватывает нажатия при работе с кнопками, сворачивании и восстановлении окна.",
+      "В разделе «Обновления» теперь можно без интернета прочитать об изменениях в текущей и предыдущих версиях."
+    ]
+  },
+  {
+    "version": "1.3.0",
+    "en": [
+      "Smart Clipboard cleans links, formats JSON, converts colors and tidies text or phone numbers without changing the original entry.",
+      "Ask about my screen lets you select a region, review the image in Island chat and write your question before sending.",
+      "The AI agent dashboard shows Claude Code, Codex and OpenCode sessions. Filter by status and check which tools are connected.",
+      "Find screen questions and the agent dashboard in the command palette."
+    ],
+    "ru": [
+      "Умный буфер обмена очищает ссылки, форматирует JSON, преобразует цвета, текст и номера телефонов, сохраняя исходную запись.",
+      "Выделите область экрана, проверьте изображение в чате острова и задайте вопрос перед отправкой.",
+      "Панель ИИ-агентов показывает сеансы Claude Code, Codex и OpenCode. Фильтруйте их по статусу и проверяйте подключения.",
+      "Вопрос об экране и панель агентов доступны в палитре команд."
+    ]
+  },
+  {
+    "version": "1.2.0",
+    "en": [
+      "Added screen recording, markup, on-screen text recognition and a color picker. The Windows build supports silent MP4 and GIF recording.",
+      "Added local phone transfers by QR code, download progress, weather search, system activity and audio controls.",
+      "Added terminal agent notifications and improved chat keyboard focus.",
+      "Protected stored credentials with Windows encryption and improved AI streaming and file transfers."
+    ],
+    "ru": [
+      "Появились запись экрана, разметка, распознавание текста и пипетка. В Windows доступны запись MP4 без звука и GIF.",
+      "Добавлены передача файлов по QR-коду, отслеживание загрузок, поиск погоды, системная статистика и управление звуком.",
+      "Добавлены уведомления агентов терминала и улучшен ввод текста в чате.",
+      "Сохранённые ключи защищены шифрованием Windows. Улучшены потоковые ответы ИИ и передача файлов."
+    ]
+  }
+]
