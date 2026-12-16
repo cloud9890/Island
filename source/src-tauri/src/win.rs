@@ -1,7 +1,7 @@
 //! Module `src/win.rs` — Win32/DWM window placement, click-through, fullscreen detection, hotkeys, and indicators.
 
 use chrono::Datelike;
-use crate::{settings_window, state::AppState};
+use crate::{aux_windows, settings_window, state::AppState};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -11,7 +11,8 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFOEXW,
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW,
+    MonitorFromWindow, SetWindowRgn, HDC, HMONITOR, MONITORINFOEXW, RGN_OR,
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -308,97 +309,64 @@ pub fn snow_active_now(s: &crate::state::Settings) -> bool {
 
 pub fn sync_snow_window(app: &AppHandle, s: &crate::state::Settings) {
     let active = s.snow_screen && snow_active_now(s) && !is_foreground_fullscreen();
-    let amount = s.snow_amount;
-    let monitor = s.monitor.clone();
-    let app_c = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let apply_snow_ex_style = |hwnd: HWND| unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            // Pair WS_EX_TRANSPARENT with WS_EX_LAYERED so mouse clicks always pass
-            // straight through the full-screen snow overlay without breaking DirectComposition.
-            let next = compute_snow_ex_style(ex);
-            if next != ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+    if !active && app.get_webview_window("snow").is_none() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = aux_windows::SNOW.run(&app, active, |app, window| {
+            // Settings and foreground can change while WebView2 starts.
+            let state = app.state::<AppState>();
+            let (enabled, monitor, amount) = {
+                let current = state.settings.lock();
+                (current.snow_screen && snow_active_now(&current), current.monitor.clone(), current.snow_amount)
+            };
+            if !enabled || is_foreground_fullscreen() {
+                hide_snow_window(app);
+                return Ok(());
             }
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        };
-
-        if let Some(win) = app_c.get_webview_window("snow") {
-            if let Ok(hwnd) = win.hwnd() {
-                SNOW_HWND_RAW.store(hwnd.0 as isize, Ordering::SeqCst);
+            place_snow_window(window, monitor);
+            apply_snow_style_now(app);
+            window.show().map_err(|e| e.to_string())?;
+            if let Some(webview) = app.get_webview("snow") {
+                let _ = webview.show();
             }
-            if active {
-                let _ = win.set_ignore_cursor_events(true);
-                let _ = win.set_focusable(false);
-                let monitors = list_monitors();
-                let chosen = monitor
-                    .as_deref()
-                    .and_then(|id| monitors.iter().find(|m| m.get("id").and_then(|v| v.as_str()) == Some(id)))
-                    .or_else(|| monitors.iter().find(|m| m.get("primary").and_then(|v| v.as_bool()) == Some(true)))
-                    .or_else(|| monitors.first());
-                if let Some(m) = chosen {
-                    let x = m.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                    let y = m.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                    let w = m.get("width").and_then(|v| v.as_i64()).unwrap_or(1920) as u32;
-                    let h = m.get("height").and_then(|v| v.as_i64()).unwrap_or(1080) as u32;
-                    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
-                    let _ = win.set_size(tauri::PhysicalSize::new(w, h));
-                }
-                let win_visible = win.is_visible().unwrap_or(false)
-                    && win
-                        .hwnd()
-                        .ok()
-                        .map(|h| unsafe { IsWindowVisible(HWND(h.0)).as_bool() })
-                        .unwrap_or(false);
-                if !win_visible {
-                    let _ = win.show();
-                }
-                if let Some(wv) = app_c.get_webview("snow") {
-                    let _ = wv.show();
-                }
-                if let Ok(hwnd) = win.hwnd() {
-                    apply_snow_ex_style(HWND(hwnd.0));
-                }
-                let app_post = app_c.clone();
-                let _ = app_c.run_on_main_thread(move || {
-                    if let Some(w) = app_post.get_webview_window("snow") {
-                        if let Ok(hwnd) = w.hwnd() {
-                            apply_snow_ex_style(HWND(hwnd.0));
-                        }
-                    }
-                    set_topmost(&app_post, "island");
-                });
-                set_topmost(&app_c, "island");
-                let _ = win.eval(&format!(
-                    "window.__snow && (window.__snow(true, {0}), setTimeout(() => window.__snow && window.__snow(true, {0}), 80))",
-                    amount
-                ));
-            } else {
-                let _ = win.eval("window.__snow && window.__snow(false, 0)");
-                let _ = win.hide();
-                if let Some(wv) = app_c.get_webview("snow") {
-                    let _ = wv.hide();
-                }
-                if let Ok(hwnd) = win.hwnd() {
-                    let hwnd = HWND(hwnd.0);
-                    apply_snow_ex_style(hwnd);
-                    unsafe {
-                        if IsWindowVisible(hwnd).as_bool() {
-                            let _ = ShowWindow(hwnd, SW_HIDE);
-                        }
-                    }
-                }
-            }
+            apply_snow_style_now(app);
+            set_topmost(app, "island");
+            window.eval(&format!("window.__snow(true, {amount})")).map_err(|e| e.to_string())
+        }).await;
+        if let Err(err) = result {
+            app.state::<AppState>().log(&format!("Snow window: {err}"));
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || hide_snow_window(&handle));
         }
     });
+}
+
+fn place_snow_window(win: &tauri::WebviewWindow, monitor: Option<String>) {
+    let monitors = list_monitors();
+    let chosen = monitor
+        .as_deref()
+        .and_then(|id| monitors.iter().find(|m| m.get("id").and_then(|v| v.as_str()) == Some(id)))
+        .or_else(|| monitors.iter().find(|m| m.get("primary").and_then(|v| v.as_bool()) == Some(true)))
+        .or_else(|| monitors.first());
+    if let Some(m) = chosen {
+        let x = m.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let y = m.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let w = m.get("width").and_then(|v| v.as_i64()).unwrap_or(1920) as u32;
+        let h = m.get("height").and_then(|v| v.as_i64()).unwrap_or(1080) as u32;
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+    }
+}
+
+pub(crate) fn hide_snow_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("snow") {
+        let _ = window.eval("window.__snow?.(false)");
+        hide_managed_window(app, "snow");
+        SNOW_HWND_RAW.store(0, Ordering::SeqCst);
+        aux_windows::SNOW.release_when_idle(app, std::time::Duration::from_secs(5));
+    }
 }
 
 pub fn position_island_window(app: &AppHandle, offset_x: i32) {
@@ -438,10 +406,10 @@ pub fn position_island_window(app: &AppHandle, offset_x: i32) {
             // Initialize tao's visibility flag at startup. Subsequent temporary
             // hides use ShowWindow so a restore never activates the panel.
             let state = app_c.state::<AppState>();
-            if !settings_window::blocks_panel()
-                && !state.island_hidden.load(Ordering::SeqCst)
+            if !state.island_hidden.load(Ordering::SeqCst)
                 && !win.is_visible().unwrap_or(false)
             {
+                apply_island_style_now(app_c);
                 let _ = win.show();
             }
             sync_island_visibility(app_c);
@@ -497,6 +465,83 @@ pub fn foreground_belongs_to_island(app: &AppHandle) -> bool {
     }
 }
 
+// The host is 760 x 820 CSS pixels, mostly empty. A cursor poll alone
+// leaves that entire window clickable between mouse movement and the next
+// style change. Bound it before accepting input, even if the poll is late.
+// Outside the panel, allow decorations to extend beyond the hit area once
+// the host is click-through. Keep the folded bound as a second guard while
+// Settings is active.
+#[derive(Clone, Copy, PartialEq)]
+struct PanelRegion {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    diameter: i32,
+}
+
+thread_local! {
+    static APPLIED_REGION: std::cell::Cell<Option<PanelRegion>> = const { std::cell::Cell::new(None) };
+}
+
+fn corner_radius(width: f64, height: f64, expanded: bool) -> f64 {
+    (height.min(width) / 2.0).min(if expanded { 32.0 } else { 26.0 })
+}
+
+fn panel_region(app: &AppHandle) -> Option<PanelRegion> {
+    let state = app.state::<AppState>();
+    let (_, _, _, scale) = island_origin_and_scale(app, &state)?;
+    let (x, y, w, h, expanded, tucked, through) = state.last_rect.lock().current;
+    if tucked || through || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    // Match the page's capsule and square-topped notch corner radii.
+    let diameter = 2.0 * corner_radius(w, h, expanded);
+    Some(PanelRegion {
+        left: (x * scale).floor() as i32,
+        top: (y * scale).floor() as i32,
+        right: ((x + w) * scale).ceil() as i32,
+        bottom: ((y + h) * scale).ceil() as i32,
+        diameter: (diameter * scale).round() as i32,
+    })
+}
+
+// Main window only, on its owning thread. Windows takes ownership of
+// the final HRGN only on success. Never enable input after a failed clip.
+fn set_panel_region(hwnd: HWND, region: Option<PanelRegion>) -> bool {
+    if APPLIED_REGION.get() == region {
+        return true;
+    }
+    unsafe {
+        let handle = if let Some(r) = region {
+            let clip = CreateRoundRectRgn(
+                r.left, r.top, r.right + 1, r.bottom + 1, r.diameter, r.diameter,
+            );
+            if clip.0.is_null() {
+                return false;
+            }
+            if r.top == 0 {
+                let top = CreateRectRgn(r.left, 0, r.right, r.diameter / 2);
+                if !top.0.is_null() {
+                    let _ = CombineRgn(Some(clip), Some(clip), Some(top), RGN_OR);
+                    let _ = DeleteObject(top.into());
+                }
+            }
+            Some(clip)
+        } else {
+            None
+        };
+        if SetWindowRgn(hwnd, handle, true) == 0 {
+            if let Some(clip) = handle {
+                let _ = DeleteObject(clip.into());
+            }
+            return false;
+        }
+        APPLIED_REGION.set(region);
+    }
+    true
+}
+
 pub fn apply_island_style_now(app: &AppHandle) {
     PENDING_STYLE_SYNC.store(false, Ordering::SeqCst);
     let Some(win) = app.get_webview_window("island") else {
@@ -525,8 +570,17 @@ pub fn apply_island_style_now(app: &AppHandle) {
             // Keep WS_EX_LAYERED permanently on the transparent DirectComposition window so DWM
             // never destroys/recreates the visual tree on hover and WS_EX_TRANSPARENT hit-test
             // pass-through always stays responsive.
-            let suspended = hidden || settings_window::blocks_panel();
-            let next = compute_island_ex_style(ex, ignore || suspended, through, focus_held && !suspended);
+            let parked = settings_window::blocks_panel();
+            let suspended = hidden || parked;
+            let clip = if parked || !(hidden || ignore || through) {
+                panel_region(app)
+            } else {
+                None
+            };
+            let bounded = clip.is_some() && set_panel_region(hwnd, clip);
+            let next = compute_island_ex_style(
+                ex, ignore || suspended || !bounded, through, focus_held && !suspended,
+            );
             if next != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
                 let _ = SetWindowPos(
@@ -538,6 +592,11 @@ pub fn apply_island_style_now(app: &AppHandle) {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
                 );
+            }
+            // Remove the clip only after the OS confirms pass-through.
+            let pass_mask = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+            if clip.is_none() && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & pass_mask == pass_mask {
+                set_panel_region(hwnd, None);
             }
             if need_layered_alpha {
                 LAYERED_ALPHA_ACTIVE.store(true, Ordering::SeqCst);
@@ -654,15 +713,14 @@ pub fn release_island_focus(app: &AppHandle) {
     schedule_island_style_sync(app);
 }
 
-// One UI-thread visibility decision for positioning, user hide/show, and
-// Settings. Use the real HWND and never activate the panel on return.
+// Settings can suspend input but must never override the user's visibility choice.
 pub(crate) fn sync_island_visibility(app: &AppHandle) {
     let state = app.state::<AppState>();
     let hwnd = HWND(state.island_hwnd_raw.load(Ordering::SeqCst) as *mut _);
     if hwnd.0.is_null() {
         return;
     }
-    let hide = state.island_hidden.load(Ordering::SeqCst) || settings_window::blocks_panel();
+    let hide = state.island_hidden.load(Ordering::SeqCst);
     if hide {
         state.ignore_cursor.store(true, Ordering::SeqCst);
     }
@@ -672,6 +730,7 @@ pub(crate) fn sync_island_visibility(app: &AppHandle) {
             let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
     }
+    aux_windows::set_page_activity(app, "island", !hide);
 }
 
 pub(crate) fn suspend_island_input(app: &AppHandle) {
@@ -1015,7 +1074,7 @@ pub fn sync_cursor_hit_test(app: &AppHandle, state: &AppState) {
         PREV_OUTSIDE_CLICK_DOWN.store(false, Ordering::SeqCst);
         true
     } else {
-        let (rx, ry, rw, rh, exp, _tck, force_through) = state.last_rect.lock().current;
+        let (rx, ry, rw, rh, exp, tucked, force_through) = state.last_rect.lock().current;
         let (cx, cy) = cursor_pos();
         // Generous cushion around open cards avoids edge-corner jitter and premature folding.
         let pad = if exp { 14.0 } else { 6.0 };
@@ -1023,10 +1082,21 @@ pub fn sync_cursor_hit_test(app: &AppHandle, state: &AppState) {
         let top = win_y + (ry - pad) * scale;
         let right = win_x + (rx + rw + pad) * scale;
         let bottom = win_y + (ry + rh + pad) * scale;
-        let inside = (cx as f64) >= left
+        let x = (cx as f64 - win_x) / scale - rx;
+        let y = (cy as f64 - win_y) / scale - ry;
+        let radius = corner_radius(rw, rh, exp);
+        let dx = (radius - x).max(x - rw + radius).max(0.0);
+        let top_corner = if ry > 0.0 { radius - y } else { 0.0 };
+        let dy = top_corner.max(y - rh + radius).max(0.0);
+        let over_content = x >= 0.0 && x < rw && y >= 0.0 && y < rh
+            && dx * dx + dy * dy <= radius * radius;
+        // A tucked Island still needs hover to reveal it, but its old
+        // footprint cannot receive clicks until the page reports it back.
+        let within_margin = (cx as f64) >= left
             && (cx as f64) <= right
             && (cy as f64) >= top
             && (cy as f64) <= bottom;
+        let inside = over_content || (within_margin && state.is_hovered.load(Ordering::SeqCst));
         let prev_hover = state.is_hovered.swap(inside, Ordering::SeqCst);
         if inside != prev_hover {
             let _ = app.emit("hover", inside);
@@ -1054,12 +1124,7 @@ pub fn sync_cursor_hit_test(app: &AppHandle, state: &AppState) {
                 let _ = app.emit("outside-click", true);
             }
         }
-        // Hysteresis keeps hover stable but must never extend the click surface.
-        let over_content = (cx as f64) >= win_x + rx * scale
-            && (cx as f64) < win_x + (rx + rw) * scale
-            && (cy as f64) >= win_y + ry * scale
-            && (cy as f64) < win_y + (ry + rh) * scale;
-        force_through || !over_content
+        tucked || force_through || !over_content
     };
     // Transparent area outside the pill/card (or when hidden) must ALWAYS pass clicks straight through
     let prev_ignore = state.ignore_cursor.swap(should_ignore, Ordering::SeqCst);
@@ -1072,15 +1137,7 @@ pub fn sync_cursor_hit_test(app: &AppHandle, state: &AppState) {
     }
 
     // Self-heal fullscreen snow window if Win32/tao stripped WS_EX_TRANSPARENT | WS_EX_LAYERED
-    let mut snow_raw = SNOW_HWND_RAW.load(Ordering::SeqCst);
-    if snow_raw == 0 {
-        if let Some(snow_win) = app.get_webview_window("snow") {
-            if let Ok(h) = snow_win.hwnd() {
-                snow_raw = h.0 as isize;
-                SNOW_HWND_RAW.store(snow_raw, Ordering::SeqCst);
-            }
-        }
-    }
+    let snow_raw = SNOW_HWND_RAW.load(Ordering::SeqCst);
     if snow_raw != 0 {
         let snow_hwnd = HWND(snow_raw as *mut _);
         let snow_visible = unsafe { IsWindowVisible(snow_hwnd).as_bool() };
@@ -1131,7 +1188,11 @@ fn schedule_snow_style_sync(app: &AppHandle) {
         let app_c = app.clone();
         if app
             .run_on_main_thread(move || {
-                apply_snow_style_now(&app_c);
+                if SNOW_HWND_RAW.load(Ordering::SeqCst) != 0 {
+                    apply_snow_style_now(&app_c);
+                } else {
+                    PENDING_SNOW_STYLE_SYNC.store(false, Ordering::SeqCst);
+                }
             })
             .is_err()
         {

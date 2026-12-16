@@ -729,7 +729,7 @@ impl AppState {
                 let folded = (305.0, 6.0, 150.0, 30.0, false, false, false);
                 IslandBounds { current: folded, folded }
             }),
-            ignore_cursor: AtomicBool::new(false),
+            ignore_cursor: AtomicBool::new(true),
             is_hovered: AtomicBool::new(false),
             focus_held: AtomicBool::new(false),
             scale_pct_x10: AtomicU32::new(scale_pct_x10),

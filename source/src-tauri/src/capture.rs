@@ -1,6 +1,7 @@
 //! Module `src/capture.rs` — GDI screen/region capture, color picker, QR decoding, editor, and image upload.
 
-use crate::state::AppState;
+use crate::{aux_windows, state::AppState};
+use std::time::Duration;
 use base64::Engine;
 use image::{DynamicImage, RgbaImage};
 use serde_json::{json, Value};
@@ -104,86 +105,98 @@ pub fn virtual_screen_bounds() -> (i32, i32, i32, i32) {
     }
 }
 
-pub(crate) fn show_overlay_focused(app: &AppHandle, x: i32, y: i32, w: i32, h: i32) {
-    let apply_now = move |app_c: &AppHandle| {
-        if let Some(ov) = app_c.get_webview_window("overlay") {
-            let _ = ov.set_ignore_cursor_events(false);
-            let _ = ov.set_focusable(true);
-            let _ = ov.set_position(tauri::PhysicalPosition::new(x, y));
-            let _ = ov.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
-            if let Ok(hwnd) = ov.hwnd() {
-                unsafe {
-                    let hwnd = HWND(hwnd.0);
-                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    let next = crate::win::compute_overlay_ex_style(ex, true);
-                    if next != ex {
-                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-                    }
-                    let _ = SetWindowPos(
-                        hwnd,
-                        Some(HWND_TOPMOST),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
-                    );
-                }
+// The native window must stay hidden and click-through until the selector
+// has registered its listeners. Both screenshots and recordings use this path.
+pub(crate) async fn start_overlay(
+    app: &AppHandle,
+    bounds: (i32, i32, i32, i32),
+    frame: Option<RgbaImage>,
+    mut payload: Value,
+) -> Result<(), String> {
+    aux_windows::OVERLAY.run(app, true, move |app, window| {
+        let state = app.state::<AppState>();
+        let token = AppState::gen_token();
+        {
+            let mut active = state.overlay_token.lock();
+            if active.is_some() {
+                return Err("A selection is already in progress".into());
             }
-            let _ = ov.show();
-            if let Some(wv) = app_c.get_webview("overlay") {
-                let _ = wv.show();
-            }
-            if let Ok(hwnd) = ov.hwnd() {
-                unsafe {
-                    let hwnd = HWND(hwnd.0);
-                    if !IsWindowVisible(hwnd).as_bool() {
-                        let _ = ShowWindow(hwnd, SW_SHOW);
-                    }
-                    let _ = AllowSetForegroundWindow(ASFW_ANY);
-                    let fg = GetForegroundWindow();
-                    let cur_tid = GetCurrentThreadId();
-                    let fg_tid = if !fg.0.is_null() {
-                        GetWindowThreadProcessId(fg, None)
-                    } else {
-                        0
-                    };
-                    let attached = fg_tid != 0
-                        && fg_tid != cur_tid
-                        && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
-                    let _ = BringWindowToTop(hwnd);
-                    let _ = SetForegroundWindow(hwnd);
-                    let _ = SetActiveWindow(hwnd);
-                    let _ = SetFocus(Some(hwnd));
-                    if attached {
-                        let _ = AttachThreadInput(fg_tid, cur_tid, false);
-                    }
-                }
-            }
-            let _ = ov.set_focus();
+            *active = Some(token.clone());
         }
-    };
+        *state.overlay_frame.lock() = frame.map(|img| (bounds.0, bounds.1, img));
+        payload["token"] = json!(token);
+        if let Err(err) = show_overlay_focused(app, window, bounds)
+            .and_then(|_| app.emit_to("overlay", "overlay:start", payload))
+        {
+            cancel_overlay_from_close(app);
+            return Err(err.to_string());
+        }
+        Ok(())
+    }).await
+}
 
-    if crate::hotkeys::is_main_thread() {
-        apply_now(app);
-        return;
+fn show_overlay_focused(
+    app_c: &AppHandle,
+    ov: &tauri::WebviewWindow,
+    (x, y, w, h): (i32, i32, i32, i32),
+) -> tauri::Result<()> {
+    let _ = ov.set_ignore_cursor_events(false);
+    let _ = ov.set_focusable(true);
+    let _ = ov.set_position(tauri::PhysicalPosition::new(x, y));
+    let _ = ov.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+    if let Ok(hwnd) = ov.hwnd() {
+        unsafe {
+            let hwnd = HWND(hwnd.0);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = crate::win::compute_overlay_ex_style(ex, true);
+            if next != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+            );
+        }
     }
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    let app_c = app.clone();
-    if app
-        .run_on_main_thread(move || {
-            apply_now(&app_c);
-            let _ = tx.send(());
-        })
-        .is_ok()
-    {
-        let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+    ov.show()?;
+    if let Some(wv) = app_c.get_webview("overlay") {
+        let _ = wv.show();
     }
+    if let Ok(hwnd) = ov.hwnd() {
+        unsafe {
+            let hwnd = HWND(hwnd.0);
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let fg = GetForegroundWindow();
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if !fg.0.is_null() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let attached = fg_tid != 0
+                && fg_tid != cur_tid
+                && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+            if attached {
+                let _ = AttachThreadInput(fg_tid, cur_tid, false);
+            }
+        }
+    }
+    ov.set_focus()
 }
 
 pub(crate) fn hide_overlay_reset(app: &AppHandle) {
-    let _ = app.emit("overlay:leave", Value::Null);
     let enforce_inactive_style = |app_c: &AppHandle| {
         if let Some(ov) = app_c.get_webview_window("overlay") {
             if let Some(wv) = app_c.get_webview("overlay") {
@@ -214,12 +227,17 @@ pub(crate) fn hide_overlay_reset(app: &AppHandle) {
         }
     };
     let apply_now = move |app_c: &AppHandle| {
+        if app_c.state::<AppState>().overlay_token.lock().is_some() {
+            return;
+        }
+        let _ = app_c.emit_to("overlay", "overlay:leave", Value::Null);
         if let Some(ov) = app_c.get_webview_window("overlay") {
             let _ = ov.set_ignore_cursor_events(true);
             let _ = ov.set_focusable(false);
             let _ = ov.hide();
         }
         enforce_inactive_style(app_c);
+        aux_windows::OVERLAY.release_when_idle(app_c, Duration::from_secs(15));
         let app_post = app_c.clone();
         let _ = app_c.run_on_main_thread(move || {
             let still_inactive = app_post
@@ -362,6 +380,9 @@ pub async fn capture_start(
         return Ok(res);
     }
 
+    if state.overlay_token.lock().is_some() {
+        return Err("A selection is already in progress".into());
+    }
     let captured = capture_gdi_region(x, y, w, h).ok();
     let frame_url = captured.as_ref().and_then(|img| {
         let mut buf = Vec::new();
@@ -382,7 +403,7 @@ pub async fn capture_start(
                 ));
             }
         }
-        let rgb = DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+        let rgb = image::buffer::ConvertBuffer::<image::RgbImage>::convert(img);
         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 92);
         if enc.encode_image(&rgb).is_ok() {
             Some(format!(
@@ -396,19 +417,10 @@ pub async fn capture_start(
     if m == "ask" && frame_url.is_none() {
         return Err("Could not capture the screen. Try again.".into());
     }
-    *state.overlay_frame.lock() = captured.map(|img| (x, y, img));
-
-    let token = AppState::gen_token();
-    *state.overlay_token.lock() = Some(token.clone());
-    show_overlay_focused(&app, x, y, w, h);
-    if let Err(err) = app.emit_to(
-        "overlay",
-        "overlay:start",
-        json!({ "mode": m, "token": token, "frame": frame_url, "below": 0.04 }),
-    ) {
-        cancel_overlay_from_close(&app);
-        return Err(err.to_string());
-    }
+    start_overlay(
+        &app, (x, y, w, h), captured,
+        json!({ "mode": m, "frame": frame_url, "below": 0.04 }),
+    ).await?;
     Ok(json!({ "started": true, "mode": m }))
 }
 
@@ -628,6 +640,7 @@ pub async fn overlay_left(
         }
     };
     if matched {
+        *state.overlay_frame.lock() = None;
         hide_overlay_reset(&app);
     }
     Ok(true)
@@ -742,12 +755,28 @@ pub async fn color_history(state: State<'_, AppState>) -> Result<Value, String> 
 #[tauri::command]
 pub async fn editor_open(
     app: AppHandle,
-    state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<bool, String> {
-    *state.editor_image_path.lock() = path;
-    crate::win::show_managed_window(&app, "editor");
+    let path = path.ok_or("Missing screenshot path")?;
+    aux_windows::EDITOR.run(&app, true, move |app, _| {
+        let state = app.state::<AppState>();
+        if state.editor_image_path.lock().is_none() {
+            *state.editor_image_path.lock() = Some(path);
+            if let Err(err) = app.emit_to("editor", "editor:load", ()) {
+                close_editor(app);
+                return Err(err.to_string());
+            }
+        }
+        crate::win::show_managed_window(app, "editor");
+        Ok(())
+    }).await?;
     Ok(true)
+}
+
+pub(crate) fn close_editor(app: &AppHandle) {
+    *app.state::<AppState>().editor_image_path.lock() = None;
+    crate::win::hide_managed_window(app, "editor");
+    aux_windows::EDITOR.release_when_idle(app, Duration::ZERO);
 }
 
 #[tauri::command]
@@ -781,7 +810,6 @@ pub async fn editor_save(
         let thumb = make_thumb_data_url(&img);
         record_own_clip_image(&app, &state, &path, &img, &thumb);
     }
-    crate::win::hide_managed_window(&app, "editor");
     Ok(json!({ "path": path }))
 }
 

@@ -14,19 +14,16 @@ pub async fn record_start(app: AppHandle, state: State<'_, AppState>) -> Result<
     if state.recording_active.load(Ordering::SeqCst) {
         return Ok(json!({ "recording": true }));
     }
-    let token = AppState::gen_token();
-    *state.overlay_token.lock() = Some(token.clone());
     let (x, y, w, h) = crate::capture::virtual_screen_bounds();
     let (format, sound) = {
         let settings = state.settings.lock();
         (settings.record_format.clone(), settings.recording_sound.clone())
     };
-    crate::capture::show_overlay_focused(&app, x, y, w, h);
-    let _ = app.emit(
-        "overlay:start",
-        json!({ "mode": "record", "token": token, "frame": Value::Null, "below": 0,
+    crate::capture::start_overlay(
+        &app, (x, y, w, h), None,
+        json!({ "mode": "record", "frame": Value::Null, "below": 0,
             "format": format, "sound": sound }),
-    );
+    ).await?;
     Ok(json!({ "started": true }))
 }
 

@@ -1,8 +1,17 @@
-# Island (`v1.3.6`) — Tauri v2 IPC Contract
+# Island (`v1.3.8`) — Tauri v2 IPC Contract
 
 The tables document IPC commands and events used by the frontend bundles in `source/dist/assets`.
 
 > The table lists the JavaScript wrappers. In this working copy, files_held defaults to the shelf and accepts an optional paths array. It returns objects with path and processes. Recording failures emit record:error with a message, and record:done is reserved for finalized files. Update commands return a configuration error when no signed release channel was supplied at build time.
+
+## On-demand windows in 1.3.7
+
+Only the panel is created automatically. Each secondary page calls `auxiliary_ready` once its listeners are registered. The command uses the calling WebView label. The first request waits for this signal for up to 12 seconds after creation. A timeout releases the unresponsive page so the next request can retry.
+
+- Settings receives `settings:goto` after resuming. Its native window persists to preserve edits. Closing Settings hides it and requests a lower memory target and best-effort WebView2 suspension. Native minimize and restore keep the page awake. While Settings is visible the folded panel passes clicks through. The synchronous report_island_rect handler updates the native panel region in message order.
+- Screenshots and recordings share the selection overlay. A full-screen screenshot bypasses it. The overlay releases its frame on exit and its WebView after 15 idle seconds.
+- The editor receives `editor:load` after the selected path is set. `editor_image` returns a data URL string. Closing the editor releases the window.
+- Desktop snow starts only when active and releases its WebView after five inactive seconds. Reopening a temporary window invalidates any pending release.
 
 ## MP4 audio in 1.3.4
 

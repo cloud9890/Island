@@ -1,7 +1,6 @@
-//! Native Settings owns a normal taskbar window. While it is on screen the
-//! floating HWND is hidden, so even a reset of its extended styles cannot
-//! turn transparent pixels into a desktop-sized mouse target.
-use crate::{ai, hotkeys, state::AppState, win};
+//! Settings is a normal taskbar window. Park only the panel's input while
+//! Settings is on screen. Its visibility still belongs to the user.
+use crate::{ai, aux_windows, hotkeys, state::AppState, win};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::HWND;
@@ -10,20 +9,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_MINIMIZE, SW_RESTORE,
 };
 
-// Close hides the parent only. Keeping the WebView attached preserves the
-// selected page and edits across minimize / restore and avoids racing two
-// independent parent and WebView visibility requests.
+// Created on first open, retained on close to preserve form state.
 static SETTINGS: AtomicIsize = AtomicIsize::new(0);
 static PARKED: AtomicBool = AtomicBool::new(false);
 static SYNC_PENDING: AtomicBool = AtomicBool::new(false);
-
-pub fn register(app: &AppHandle) -> tauri::Result<()> {
-    let settings = app
-        .get_webview_window("settings")
-        .ok_or(tauri::Error::WindowNotFound)?;
-    SETTINGS.store(settings.hwnd()?.0 as isize, Ordering::SeqCst);
-    Ok(())
-}
 
 fn on_screen() -> bool {
     let hwnd = HWND(SETTINGS.load(Ordering::SeqCst) as *mut _);
@@ -38,34 +27,30 @@ pub fn blocks_panel() -> bool {
 // WebView2 children and file pickers can all take focus.
 fn set_parked(app: &AppHandle, parked: bool) {
     let changed = PARKED.swap(parked, Ordering::SeqCst) != parked;
-    if changed && parked {
+    if !changed {
+        return;
+    }
+    let state = app.state::<AppState>();
+    if parked {
         win::suspend_island_input(app);
+        ai::hide_embedded_webai_on_main(app);
+        state.log("Settings shown, folded Island passes clicks through");
+    } else {
+        hotkeys::set_recording(app, false);
+        state.log("Settings minimized or closed, panel released");
     }
-    win::sync_island_visibility(app);
-    if changed {
-        if parked {
-            ai::hide_embedded_webai_on_main(app);
-        } else {
-            hotkeys::set_recording(app, false);
-        }
-        let state = app.state::<AppState>();
-        state.log(if parked {
-            "Settings shown, panel suspended"
-        } else {
-            "Settings minimized or closed, panel released"
-        });
-    }
+    win::sync_cursor_hit_test(app, &state);
+    win::apply_island_style_now(app);
 }
 
 // The cursor worker also sees taskbar actions, Win+D, and native restores
 // that don't produce a zero-size Tauri resize. Never apply an old snapshot.
 pub fn observe(app: &AppHandle, state: &AppState) {
-    let visible = on_screen();
     let island = HWND(state.island_hwnd_raw.load(Ordering::SeqCst) as *mut _);
-    let should_hide = visible || state.island_hidden.load(Ordering::SeqCst);
-    let panel_leaked =
-        should_hide && !island.0.is_null() && unsafe { IsWindowVisible(island).as_bool() };
-    if visible == PARKED.load(Ordering::SeqCst) && !panel_leaked {
+    let hidden_but_visible = state.island_hidden.load(Ordering::SeqCst)
+        && !island.0.is_null()
+        && unsafe { IsWindowVisible(island).as_bool() };
+    if !hidden_but_visible && on_screen() == PARKED.load(Ordering::SeqCst) {
         return;
     }
     if !SYNC_PENDING.swap(true, Ordering::SeqCst) {
@@ -74,6 +59,9 @@ pub fn observe(app: &AppHandle, state: &AppState) {
             .run_on_main_thread(move || {
                 SYNC_PENDING.store(false, Ordering::SeqCst);
                 set_parked(&handle, on_screen());
+                if hidden_but_visible {
+                    win::sync_island_visibility(&handle);
+                }
             })
             .is_err()
         {
@@ -82,37 +70,36 @@ pub fn observe(app: &AppHandle, state: &AppState) {
     }
 }
 
-pub fn open(app: &AppHandle, section: Option<String>) -> tauri::Result<()> {
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let Some(window) = handle.get_webview_window("settings") else {
-            return;
-        };
-        let state = handle.state::<AppState>();
-        *state.settings_target.lock() = section.clone();
-        set_parked(&handle, true);
-        let result = (|| -> tauri::Result<()> {
-            let hwnd = window.hwnd()?;
-            if !unsafe { IsWindowVisible(hwnd).as_bool() } {
-                window.show()?;
-            }
-            unsafe {
-                if IsIconic(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
+pub async fn open(app: &AppHandle, section: Option<String>) -> Result<(), String> {
+    aux_windows::SETTINGS
+        .run(app, true, move |handle, window| {
+            let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+            SETTINGS.store(hwnd.0 as isize, Ordering::SeqCst);
+            set_parked(handle, true);
+            let result = (|| -> tauri::Result<()> {
+                if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+                    // Only an explicit close sleeps the page. Taskbar minimize
+                    // and restore are handled by Windows and WebView2.
+                    aux_windows::set_page_activity(handle, "settings", true);
+                    window.show()?;
                 }
-                let _ = SetForegroundWindow(hwnd);
-            }
-            window.set_focus()?;
-            if let Some(section) = section {
-                window.emit("settings:goto", section)?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            state.log(&format!("Settings open failed: {error}"));
-        }
-        set_parked(&handle, on_screen());
-    })
+                unsafe {
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                window.set_focus()?;
+                *handle.state::<AppState>().settings_target.lock() = section.clone();
+                if let Some(section) = section {
+                    handle.emit_to("settings", "settings:goto", section)?;
+                }
+                Ok(())
+            })();
+            set_parked(handle, on_screen());
+            result.map_err(|err| format!("Settings open failed: {err}"))
+        })
+        .await
 }
 
 // Explicit panel requests (tray, shortcuts, Ask) may switch windows. A
@@ -138,6 +125,8 @@ pub fn close(window: &tauri::Window) {
     if let Err(error) = window.hide() {
         app.state::<AppState>()
             .log(&format!("Settings hide failed: {error}"));
+    } else {
+        aux_windows::set_page_activity(app, "settings", false);
     }
     set_parked(app, on_screen());
 }

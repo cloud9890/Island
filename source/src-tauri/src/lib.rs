@@ -10,6 +10,7 @@ pub mod agents;
 pub mod ai;
 pub mod attach;
 pub mod audio;
+mod aux_windows;
 pub mod brightness;
 pub mod capture;
 pub mod classic;
@@ -83,6 +84,14 @@ pub fn run() {
         }))
         .on_window_event(|window, event| {
             use tauri::{Emitter, Manager};
+            // Re-read native state on taskbar transitions. A focus change
+            // alone never means minimized (e.g. when opening a picker).
+            if window.label() == "settings"
+                && matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_))
+            {
+                let app = window.app_handle();
+                settings_window::observe(app, &app.state::<state::AppState>());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let lbl = window.label();
                 if lbl == "webai" {
@@ -94,13 +103,13 @@ pub fn run() {
                 match lbl {
                     "settings" => settings_window::close(window),
                     "editor" => {
-                        win::hide_managed_window(app, "editor");
+                        capture::close_editor(app);
                     }
                     "overlay" => {
                         capture::cancel_overlay_from_close(app);
                     }
                     "snow" => {
-                        win::hide_managed_window(app, "snow");
+                        win::hide_snow_window(app);
                     }
                     "island" => {
                         // Never allow accidental Alt+F4 on the Island overlay to kill the resident tray app
@@ -144,16 +153,6 @@ pub fn run() {
                 "#.to_string())
                 .build(),
         )
-        .on_page_load(|webview, _payload| {
-            use tauri::Manager;
-            if webview.label() == "snow" {
-                let app = webview.app_handle().clone();
-                if let Some(st) = app.try_state::<state::AppState>() {
-                    let s = st.settings.lock().clone();
-                    win::sync_snow_window(&app, &s);
-                }
-            }
-        })
         .setup(|app| {
             use tauri::menu::{Menu, MenuItem};
             use tauri::tray::TrayIconBuilder;
@@ -166,26 +165,12 @@ pub fn run() {
                     windows::Win32::System::Threading::GetCurrentThreadId(),
                 );
             }
-            settings_window::register(&handle)?;
-            for lbl in ["island", "overlay", "snow"] {
-                if let Some(w) = app.get_webview_window(lbl) {
-                    let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-                    win::configure_floating_window(&w);
-                    if lbl == "overlay" || lbl == "snow" {
-                        let _ = w.set_ignore_cursor_events(true);
-                    }
-                    if lbl == "snow" {
-                        let _ = w.set_focusable(false);
-                    }
-                    if lbl == "island" {
-                        if let Ok(hwnd) = w.hwnd() {
-                            app.state::<state::AppState>()
-                                .island_hwnd_raw
-                                .store(hwnd.0 as isize, std::sync::atomic::Ordering::SeqCst);
-                        }
-                    }
-                }
-            }
+            let island = app.get_webview_window("island").ok_or(tauri::Error::WindowNotFound)?;
+            let _ = island.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            win::configure_floating_window(&island);
+            app.state::<state::AppState>().island_hwnd_raw.store(
+                island.hwnd()?.0 as isize, std::sync::atomic::Ordering::SeqCst,
+            );
             let (offset_x, settings_snap) = {
                 let st = app.state::<state::AppState>();
                 let s = st.settings.lock().clone();
@@ -233,7 +218,12 @@ pub fn run() {
                         let _ = app.emit("island:toggle", serde_json::json!({ "tab": serde_json::Value::Null }));
                     }
                     "settings" => {
-                        let _ = settings_window::open(app, None);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = settings_window::open(&app, None).await {
+                                app.state::<state::AppState>().log(&err);
+                            }
+                        });
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -280,6 +270,7 @@ pub fn run() {
             audio::volume_step,
             brightness::brightness_list,
             brightness::brightness_set,
+            aux_windows::auxiliary_ready,
             capture::capture_cancel,
             capture::capture_region,
             capture::capture_region_drawn,

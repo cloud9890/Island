@@ -26,8 +26,10 @@ pub async fn debug_log(state: State<'_, AppState>, msg: Option<String>) -> Resul
     Ok(true)
 }
 
+// Process consecutive expand/fold reports in WebView order. Running these
+// on independent async workers could restore an obsolete expanded target.
 #[tauri::command]
-pub async fn report_island_rect(
+pub fn report_island_rect(
     app: AppHandle,
     state: State<'_, AppState>,
     x: Option<f64>,
@@ -62,6 +64,8 @@ pub async fn report_island_rect(
         crate::ai::hide_embedded_webai_on_main(&app);
     }
     crate::win::sync_cursor_hit_test(&app, &state);
+    // A resize can leave the cursor inside both the old and new bounds.
+    crate::win::schedule_island_style_sync(&app);
     Ok(true)
 }
 
@@ -291,7 +295,7 @@ pub async fn open_settings(
     _state: State<'_, AppState>,
     section: Option<String>,
 ) -> Result<bool, String> {
-    crate::settings_window::open(&app, section).map_err(|e| e.to_string())?;
+    crate::settings_window::open(&app, section).await?;
     Ok(true)
 }
 

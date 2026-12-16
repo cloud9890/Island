@@ -1,5 +1,29 @@
 [
   {
+    "version": "1.3.8",
+    "en": [
+      "Island stays folded and lets clicks through while Settings is open. Minimizing Settings leaves its page awake for taskbar restore.",
+      "The floating window limits clicks to the pill or open card. An auto-hidden pill lets clicks reach the desktop underneath."
+    ],
+    "ru": [
+      "Пока открыты настройки, остров остаётся свёрнутым и пропускает щелчки мыши. При сворачивании настроек страница остаётся активной для возврата с панели задач.",
+      "Щелчки обрабатываются только в пределах острова или раскрытой карточки. Когда остров автоматически скрыт, щелчки проходят к окну под ним."
+    ]
+  },
+  {
+    "version": "1.3.7",
+    "en": [
+      "Island loads Settings, the capture selector and the screenshot editor when you use them. The desktop snow window loads only while the effect is active.",
+      "Hidden Settings can sleep while keeping your page and edits. The capture selector and snow window release their browser resources after a short idle period.",
+      "Markup loads the selected screenshot when the editor opens. Capturing a region also uses one fewer full-screen image copy."
+    ],
+    "ru": [
+      "Настройки, выбор области и редактор снимков загружаются при первом использовании. Окно снега на рабочем столе создаётся только при активном эффекте.",
+      "Скрытые настройки могут переходить в спящий режим, сохраняя страницу и правки. После короткого простоя окна выбора области и снега освобождают ресурсы браузера.",
+      "При открытии редактора загружается выбранный снимок. Для захвата области теперь требуется на одну полноэкранную копию изображения меньше."
+    ]
+  },
+  {
     "version": "1.3.6",
     "en": [
       "Settings expands to use wider windows. General, Holidays and Character keep the live preview beside the controls as you scroll. In smaller windows the preview stays above the controls."
