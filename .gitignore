@@ -1,6 +1,20 @@
 # Portable data, previous releases and installers
 /app/*
-!/app/portable.txt
+
+# Local documentation, text files and packaging scripts
+*.md
+*.markdown
+*.txt
+*.text
+*.ps1
+*.psm1
+*.psd1
+*.ps1xml
+*.pssc
+*.psrc
+*.nsi
+*.nsh
+*.nsis
 
 # Build output. The application embeds source/dist at compile time.
 /build-cache/
@@ -11,9 +25,7 @@ node_modules/
 __pycache__/
 *.pyc
 
-# Local handoff notes, settings and runtime state
-/HANDOFF.md
-/FIXES.md
+# Local settings and runtime state
 runtime-data/
 settings.json
 .island-backup-settings.json
