@@ -1,4 +1,4 @@
-//! Island application startup, window lifecycle, plugins and IPC registration.
+//! Notch Island application startup, window lifecycle, plugins and IPC registration.
 
 // Tauri links its Common Controls v6 manifest into binaries only. The GNU
 // library test harness also imports those controls at process startup.
@@ -58,7 +58,7 @@ pub fn run() {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_for_panic) {
             let tname = std::thread::current().name().unwrap_or("unnamed").to_string();
-            let _ = writeln!(f, "[{}] Island {} panic on {} at {}",
+            let _ = writeln!(f, "[{}] Notch Island {} panic on {} at {}",
                 state::AppState::now_ms(), env!("CARGO_PKG_VERSION"), tname,
                 info.location().map(|l| l.to_string()).unwrap_or_else(|| "unknown".into()));
         }
@@ -129,7 +129,7 @@ pub fn run() {
                         win::hide_snow_window(app);
                     }
                     "island" => {
-                        // Never allow accidental Alt+F4 on the Island overlay to kill the resident tray app
+                        // Never allow accidental Alt+F4 on the Notch Island overlay to kill the resident tray app
                         win::release_island_focus(app);
                         ai::hide_embedded_webai_on_main(app);
                     }
@@ -209,15 +209,15 @@ pub fn run() {
                 let _ = hotkeys::sync_hotkeys(&handle_hk);
             });
 
-            let toggle_item = MenuItem::with_id(app, "toggle", "Toggle Island", true, None::<&str>)?;
+            let toggle_item = MenuItem::with_id(app, "toggle", "Toggle Notch Island", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit Island", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit Notch Island", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&toggle_item, &settings_item, &quit_item])?;
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .tooltip("Island")
+                .tooltip("Notch Island")
                 .on_tray_icon_event(|tray, event| {
                     use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
                     if let TrayIconEvent::Click {
@@ -248,6 +248,7 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             let _ = tray.build(app)?;
+            updater::schedule_checks(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -413,6 +414,7 @@ pub fn run() {
             phone::phone_renew,
             phone::phone_send,
             phone::phone_start,
+            phone::phone_access,
             phone::phone_state,
             phone::phone_stop,
             phone::phone_unsend,
@@ -420,9 +422,12 @@ pub fn run() {
             player_audio::mixer_set,
             recorder::open_captures,
             recorder::record_begin,
+            recorder::record_pause,
             recorder::record_start,
             recorder::record_stop,
+            updater::update_status,
             updater::update_check,
+            updater::update_download,
             updater::update_install,
             vpn::vpn_chip,
             vpn::vpn_refresh,

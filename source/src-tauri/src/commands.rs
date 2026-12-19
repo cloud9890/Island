@@ -506,8 +506,12 @@ pub async fn palette_icon(path: Option<String>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn clip_list(state: State<'_, AppState>, query: Option<String>) -> Result<Value, String> {
-    Ok(json!(state.list_clips(query.as_deref())))
+pub async fn clip_list(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    Ok(json!(state.list_clips(query.as_deref(), limit.unwrap_or(200).clamp(1, 2001))))
 }
 
 #[tauri::command]
@@ -558,54 +562,55 @@ pub async fn clip_paste(
     paste: Option<bool>,
 ) -> Result<bool, String> {
     let target_id = id.ok_or("missing id")?;
-    let item = state
-        .list_clips(None)
-        .into_iter()
-        .find(|c| c.id == target_id);
-    if let Some(c) = item {
-        let copied = if let Some(txt) = c.text {
+    // A search result may be well outside the first page of history.
+    let (text, image_path): (Option<String>, Option<String>) = state.db.lock()
+        .query_row("SELECT text, image_path FROM clipboard WHERE id = ?1", [target_id],
+            |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|_| "This clipboard item is no longer available.")?;
+    let copied = if let Some(txt) = text {
+        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        cb.set_text(txt).is_ok()
+    } else if let Some(img_path) = image_path {
+        if let Ok(img) = image::open(&img_path).map(|im| im.to_rgba8()) {
             let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-            cb.set_text(txt).is_ok()
-        } else if let Some(img_path) = c.path.or(c.image_path) {
-            if let Ok(img) = image::open(&img_path).map(|im| im.to_rgba8()) {
-                let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-                cb.set_image(arboard::ImageData {
-                    width: img.width() as usize,
-                    height: img.height() as usize,
-                    bytes: Cow::Borrowed(img.as_raw()),
-                })
-                .is_ok()
-            } else {
-                false
-            }
+            cb.set_image(arboard::ImageData {
+                width: img.width() as usize,
+                height: img.height() as usize,
+                bytes: Cow::Borrowed(img.as_raw()),
+            })
+            .is_ok()
         } else {
             false
-        };
-        if copied {
-            state
-                .clip_suppress_seq
-                .store(crate::win::clipboard_seq().into(), Ordering::SeqCst);
-            if paste.unwrap_or(false) {
-                crate::win::release_island_focus(&app);
-                use windows::Win32::UI::Input::KeyboardAndMouse::{
-                    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-                    KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
-                };
-                std::thread::sleep(std::time::Duration::from_millis(90));
-                unsafe {
-                    let inputs = [
-                        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_CONTROL, wScan: 0, dwFlags: KEYBD_EVENT_FLAGS(0), time: 0, dwExtraInfo: 0 } } },
-                        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_V, wScan: 0, dwFlags: KEYBD_EVENT_FLAGS(0), time: 0, dwExtraInfo: 0 } } },
-                        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_V, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } } },
-                        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_CONTROL, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } } },
-                    ];
-                    let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+    } else {
+        false
+    };
+    if copied {
+        state
+            .clip_suppress_seq
+            .store(crate::win::clipboard_seq().into(), Ordering::SeqCst);
+        if paste.unwrap_or(false) {
+            crate::win::release_island_focus(&app);
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+                KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
+            };
+            std::thread::sleep(std::time::Duration::from_millis(90));
+            unsafe {
+                let inputs = [
+                    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_CONTROL, wScan: 0, dwFlags: KEYBD_EVENT_FLAGS(0), time: 0, dwExtraInfo: 0 } } },
+                    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_V, wScan: 0, dwFlags: KEYBD_EVENT_FLAGS(0), time: 0, dwExtraInfo: 0 } } },
+                    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_V, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } } },
+                    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_CONTROL, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } } },
+                ];
+                if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
+                    return Err("Copied to clipboard, but Windows could not paste it.".into());
                 }
             }
-            return Ok(true);
         }
+        return Ok(true);
     }
-    Ok(false)
+    Err("Could not copy this clipboard item.".into())
 }
 
 #[tauri::command]

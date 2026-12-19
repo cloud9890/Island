@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notch Island · Confirm pairing</title>
+<style>
+body{background:#101116;color:#f4f5fa;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0}
+main{max-width:410px;padding:10vh 24px;margin:auto}
+h1{font-size:26px;letter-spacing:-.6px}
+p{color:#c2c7d6}
+strong{display:block;font-size:clamp(28px,9vw,46px);font-weight:650;letter-spacing:.11em;text-align:center;border-radius:20px;padding:26px 0;background:#b3c3ff;color:#101735}
+small{color:#aebfff}
+</style>
+<main>
+  <small>Notch Island · Phone Drop</small>
+  <h1>Confirm on your PC</h1>
+  <p>Open the Notch Island Shelf. Match this code under Devices before you approve the connection.</p>
+  <strong>__CODE__</strong>
+  <p id="status" role="status">Waiting for approval. This request expires in two minutes.</p>
+</main>
+<script>
+history.replaceState(null,"","/");
+const deadline = Date.now() + 120000;
+async function waitForApproval(){
+  if(Date.now() >= deadline) {
+    document.getElementById("status").textContent="Pairing timed out. Scan the QR code again.";
+    return;
+  }
+  try {
+    const reply = await fetch("/",{cache:"no-store"});
+    if(reply.status === 403){
+      document.getElementById("status").textContent="Request declined or expired. Check that cookies are enabled and scan again.";
+      return;
+    }
+    if(reply.ok && reply.status !== 202) { location.replace("/"); return; }
+  } catch {}
+  setTimeout(waitForApproval,1800);
+}
+setTimeout(waitForApproval,1200);
+</script>
+</html>

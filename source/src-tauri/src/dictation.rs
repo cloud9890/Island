@@ -528,7 +528,7 @@ pub async fn dictate_toggle(
                                 .store(crate::win::clipboard_seq().into(), Ordering::SeqCst);
                         }
                     }
-                    if let Some(item) = state.add_clip_text(&clean, Some("Island")) {
+                    if let Some(item) = state.add_clip_text(&clean, Some("Notch Island")) {
                         let _ = app.emit(
                             "clipboard:new",
                             json!({ "clip": item, "own": true, "again": false }),

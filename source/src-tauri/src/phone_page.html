@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Notch Island · Phone Drop</title>
+<style>
+:root{color-scheme:dark;--ink:#f4f5fa;--muted:#abb0bf;--base:#101116;--tile:#20232d;--line:#30333f;--accent:#aebfff;--ok:#7fe4bb;--err:#ff9d98}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:var(--base);color:var(--ink);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0}
+main{max-width:540px;margin:auto;padding:24px 20px max(36px,env(safe-area-inset-bottom))}
+header,nav,.line,.file-row,.upload-line,.connection{display:flex;align-items:center;gap:10px}
+header{justify-content:space-between}
+h1,h2,p{margin:0}
+h1{font-size:25px;letter-spacing:-.9px;font-weight:670}
+h2{font-size:17px;letter-spacing:-.3px;font-weight:600}
+.brand{display:inline-flex;gap:10px;align-items:center}
+.brand svg{color:var(--accent)}
+.connection{font-size:13px;color:var(--muted);margin-top:9px;gap:6px}
+#connPill{color:var(--ok);font-size:12px;font-weight:600}
+#connPill:before{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-right:6px}
+nav{gap:0;border-bottom:1px solid var(--line);margin:18px 0 20px}
+button,a,.choose{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation;text-decoration:none}
+button{border:0;background:none;padding:0;min-height:44px;color:var(--accent);font-size:14px;font-weight:550}
+button:disabled{opacity:.5}
+button:active,.choose:active,.dl-btn:active{filter:brightness(.83)}
+nav button{flex:1;color:var(--muted);border-bottom:2px solid transparent;font-size:15px}
+nav button[aria-pressed=true]{border-color:var(--accent);color:var(--ink)}
+#receiveCount:not(:empty){display:inline-block;padding:1px 5px;border-radius:7px;margin-left:4px;font-size:11px;background:var(--accent);color:var(--base)}
+.choose{display:flex;align-items:center;justify-content:space-between;position:relative;width:100%;text-align:left;padding:21px 20px;background:#b3c3ff;color:#101735;border-radius:21px;overflow:hidden;min-height:122px;gap:10px}
+.choose strong{display:block;font-size:22px;letter-spacing:-.7px}
+.choose span{display:block;font-size:13px;margin-top:5px}
+.choose svg{width:31%;max-width:114px;height:auto;flex-shrink:0}
+.sub,.status,.file-size{font-size:13px;color:var(--muted);line-height:1.5}
+.sub{margin:11px 0}
+.line,.upload-line{justify-content:space-between}
+.line{min-height:44px}
+#queue:empty,#queue:empty+.sub{display:none}
+.upload,.file-row{padding:15px 0;border-bottom:1px solid var(--line)}
+.upload:last-child{border:0}
+.file-meta,.file-name,.connection span{min-width:0;flex:1}
+.file-name,.connection span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-name{font-size:15px;font-weight:550}
+.status,.file-size{margin-top:4px;font-variant-numeric:tabular-nums}
+.percent{font-size:14px;font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums}
+.bar{height:5px;background:var(--line);border-radius:10px;overflow:hidden;margin:10px 0 6px}
+.bar i{display:block;height:100%;width:0;background:var(--accent)}
+@media(prefers-reduced-motion:no-preference){.bar i{transition:width .13s linear}}
+.cancel{margin-left:auto;color:var(--muted)}
+.upload button{padding:0 6px}
+.upload[data-state=done] .percent,.upload[data-state=done] .status,.taken{color:var(--ok)}
+.upload[data-state=done] .bar{display:none}
+.upload[data-state=failed] .status,.upload[data-state=stale] .status{color:var(--err)}
+.file-icon{display:grid;place-items:center;border-radius:13px;width:38px;height:42px;background:var(--tile);color:var(--accent);font-size:21px;flex-shrink:0}
+.dl-btn{display:grid;place-items:center;min-height:44px;font-size:14px;font-weight:600;color:var(--accent);padding:0 6px}
+details{margin-top:14px;border-top:1px solid var(--line)}
+summary{font-size:16px;font-weight:550;cursor:pointer;padding:17px 0}
+textarea{display:block;resize:vertical;font:inherit;background:var(--tile);border-radius:14px;border:1px solid var(--line);color:inherit;width:100%;min-height:104px;padding:14px}
+#sendTxtBtn{display:block;margin-left:auto}
+.toast{position:fixed;bottom:max(24px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:90%;padding:12px 18px;background:var(--ink);color:var(--base);border-radius:20px;pointer-events:none;font-size:14px;overflow-wrap:anywhere;display:none}
+.toast.show{display:block}
+@media(max-width:355px){main{padding:16px 13px}.choose{padding:15px}.choose strong{font-size:20px}h1{font-size:22px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg width="32" height="20" viewBox="0 0 32 20" aria-hidden="true">
+        <rect width="32" height="20" rx="10" fill="currentColor"/>
+        <path d="M12 8v4m8-4v4" stroke="#101735" stroke-width="2.8" stroke-linecap="round"/>
+      </svg>
+      <h1>Phone Drop</h1>
+    </div>
+    <span id="connPill" role="status">Connected</span>
+  </header>
+  <div class="connection">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+      <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/>
+    </svg>
+    <span>__PC_NAME__ · HTTPS</span>
+  </div>
+  <nav aria-label="Transfers">
+    <button aria-controls="send" aria-pressed="true">Send</button>
+    <button aria-controls="receive" aria-pressed="false">Receive<span id="receiveCount"></span></button>
+    <button aria-controls="past" aria-pressed="false">History</button>
+  </nav>
+  <section id="send" aria-label="Send files to PC">
+    <input id="picker" type="file" multiple hidden>
+    <button class="choose" id="choose">
+      <div><strong>Choose files</strong><span>Photos, videos and more</span><span>Up to 32 GiB per file</span></div>
+      <svg viewBox="0 0 112 96" fill="none" aria-hidden="true">
+        <g transform="rotate(-13 46 48)">
+          <rect x="10" y="16" width="58" height="65" rx="9" fill="#6b81d4"/>
+          <circle cx="27" cy="33" r="6" fill="#ffd887"/>
+          <path d="m13 68 18-19 9 9 15-18 10 14v17q0 7-7 7H20q-7 0-7-7Z" fill="#33488f"/>
+        </g>
+        <g transform="rotate(9 72 50)">
+          <path d="M47 15q0-8 8-8h26l16 16v45q0 8-8 8H55q-8 0-8-8Z" fill="#f4f7ff"/>
+          <path d="M81 7v10q0 6 6 6h10" fill="#859ae7"/>
+          <path d="M57 34h29m-29 9h21m-21 9h17" stroke="#94a7e7" stroke-width="3" stroke-linecap="round"/>
+        </g>
+        <circle cx="86" cy="70" r="21" fill="#18234b"/>
+        <path d="M86 80V60m-8 8 8-8 8 8" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+    <p class="sub">Keep this tab open while sending. Paused files expire after 30 minutes.</p>
+    <div class="line" id="queueHeader" hidden><h2>Queue</h2><span id="sentCount" class="sub"></span></div>
+    <div id="queue"></div>
+    <template id="uploadRow">
+      <div class="upload">
+        <div class="upload-line"><span class="file-name"></span><span class="percent"></span></div>
+        <div class="bar"><i></i></div>
+        <div class="status"></div>
+        <div class="upload-line"><button class="action"></button><button class="cancel">Cancel</button></div>
+      </div>
+    </template>
+    <details>
+      <summary>Send text or a link</summary>
+      <textarea id="txtInput" aria-label="Text or link" placeholder="Paste a link or write a note"></textarea>
+      <button id="sendTxtBtn">Copy to PC clipboard</button>
+    </details>
+  </section>
+  <section id="receive" hidden>
+    <div class="line"><h2>From your PC</h2><span id="offerSub" class="sub"></span></div>
+    <div id="offerList"><p class="sub">Drop a file on “To the phone” on your PC to see it here.</p></div>
+  </section>
+  <section id="past" hidden>
+    <div class="line"><h2>Recent transfers</h2><button id="clear" hidden>Clear history</button></div>
+    <p class="sub" id="historyHint">Files you send or receive in this tab will appear here.</p>
+    <div id="historyList"></div>
+  </section>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<script>
+history.replaceState(null,"","/");
+const TOKEN = __TOKEN_JSON__;
+const $ = id => document.getElementById(id);
+let sentTotal = 0;
+
+for (const button of document.querySelectorAll("nav button")) {
+  button.onclick = () => {
+    for (const tab of document.querySelectorAll("nav button")) {
+      tab.setAttribute("aria-pressed", tab === button);
+      $(tab.getAttribute("aria-controls")).hidden = tab !== button;
+    }
+  };
+}
+$("choose").onclick = () => $("picker").click();
+const downloads = new Map();
+const log = $("historyList");
+function remember(name, size, sent) {
+  const row = document.createElement("div");
+  row.className = "file-row";
+  row.innerHTML = '<span class="file-icon"></span><div class="file-meta"><div class="file-name"></div><div class="file-size"></div></div>';
+  row.querySelector(".file-icon").textContent = sent ? "↑" : "↓";
+  row.querySelector(".file-name").textContent = name;
+  const time = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
+  row.querySelector(".file-size").textContent = (sent ? "Sent" : "Received") + " · " + fmtSize(size) + " · " + time;
+  log.prepend(row);
+  if (log.childElementCount > 50) log.lastElementChild.remove();
+  $("clear").hidden = false;
+  $("historyHint").hidden = true;
+}
+$("clear").onclick = () => {
+  log.replaceChildren();
+  $("clear").hidden = true;
+  $("historyHint").hidden = false;
+};
+function fmtSize(b){
+  if(b < 1024) return b + " B";
+  if(b < 1048576) return (b/1024).toFixed(1) + " KiB";
+  if(b < 1073741824) return (b/1048576).toFixed(1) + " MiB";
+  return (b/1073741824).toFixed(2) + " GiB";
+}
+function toast(m){
+  const t = $("toast");
+  t.textContent = m;
+  t.classList.add("show");
+  clearTimeout(window.__tt);
+  window.__tt = setTimeout(()=>t.classList.remove("show"), 2600);
+}
+
+__UPLOAD_SCRIPT__
+
+$("sendTxtBtn").addEventListener("click", async ()=>{
+  const val = $("txtInput").value.trim();
+  if(!val) return;
+  if(new TextEncoder().encode(val).length > 65536){ toast("Text must be 64 KiB or smaller"); return; }
+  $("sendTxtBtn").disabled = true;
+  try{
+    const r = await fetch("/text?t=" + encodeURIComponent(TOKEN), {
+      method: "POST",
+      headers: {"Content-Type": "text/plain; charset=utf-8"},
+      body: val
+    });
+    if(r.ok){ $("txtInput").value = ""; toast("Copied to PC clipboard!"); }
+    else toast("Failed: " + r.status);
+  }catch{ toast("Connection lost"); }
+  finally{ $("sendTxtBtn").disabled = false; }
+});
+
+let lastOffers;
+async function poll(){
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try{
+    const r = await fetch("/state?t=" + encodeURIComponent(TOKEN), {signal:controller.signal});
+    if(r.status === 403){
+      $("connPill").textContent = "Access ended";
+      $("choose").disabled = $("sendTxtBtn").disabled = true;
+      $("offerList").textContent = "Scan a new QR code on your PC to reconnect.";
+      $("receiveCount").textContent = "";
+      $("connPill").style.color = "var(--err)";
+      return;
+    }
+    if(!r.ok) throw new Error();
+    const data = await r.json();
+    $("connPill").textContent = "Connected";
+    $("connPill").style.color = "var(--ok)";
+    const list = data.offered || [];
+    const snapshot = JSON.stringify(list);
+    if(lastOffers === snapshot) return;
+    lastOffers = snapshot;
+    $("receiveCount").textContent = list.filter(item => !item.taken).length || "";
+    for (const item of list) {
+      if (downloads.has(item.id) && item.takenAt && item.takenAt !== downloads.get(item.id)) {
+        remember(item.name, item.size, false);
+        downloads.delete(item.id);
+      }
+    }
+    for (const id of downloads.keys()) if (!list.some(item => item.id === id)) downloads.delete(id);
+    $("offerSub").textContent = list.length ? (list.length + (list.length===1?" file":" files")) : "No files yet";
+    const box = $("offerList");
+    if(!list.length){
+      box.innerHTML = '<div class="sub">Files dropped onto “To the phone” on your PC will appear here immediately.</div>';
+      return;
+    }
+    box.innerHTML = "";
+    for(const it of list){
+      const row = document.createElement("div");
+      row.className = "file-row";
+      const meta = document.createElement("div");
+      meta.className = "file-meta";
+      const nm = document.createElement("div");
+      nm.className = "file-name";
+      nm.textContent = it.name;
+      const sz = document.createElement("div");
+      sz.className = "file-size";
+      sz.textContent = fmtSize(it.size || 0) + (it.taken ? " · Downloaded" : "");
+      meta.appendChild(nm);
+      meta.appendChild(sz);
+      const a = document.createElement("a");
+      a.className = "dl-btn" + (it.taken ? " taken" : "");
+      a.href = "/dl/" + encodeURIComponent(it.id) + "?t=" + encodeURIComponent(TOKEN);
+      a.onclick = () => downloads.set(it.id, it.takenAt);
+      a.textContent = it.taken ? "Again" : "Download";
+      const icon = document.createElement("span");
+      icon.className = "file-icon";
+      icon.textContent = it.taken ? "✓" : "↓";
+      row.appendChild(icon);
+      row.appendChild(meta);
+      row.appendChild(a);
+      box.appendChild(row);
+    }
+  }catch{
+    $("connPill").textContent = "Reconnecting";
+    $("connPill").style.color = "var(--err)";
+  }finally{
+    clearTimeout(timeout);
+    setTimeout(poll, 1600);
+  }
+}
+poll();
+</script>
+</body>
+</html>

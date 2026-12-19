@@ -36,7 +36,7 @@ fn extract_dll_path() -> PathBuf {
             return p;
         }
     }
-    let temp_p = std::env::temp_dir().join("Island_WebView2Loader.dll");
+    let temp_p = std::env::temp_dir().join("Notch Island_WebView2Loader.dll");
     if !temp_p
         .metadata()
         .map(|m| m.len() == WV2_DLL_BYTES.len() as u64)
@@ -81,8 +81,8 @@ pub fn check_webview2_runtime_or_prompt() -> bool {
             CoTaskMemFree(Some(ver.0 as *const c_void));
             return true;
         }
-        let title: Vec<u16> = "Island\0".encode_utf16().collect();
-        let msg: Vec<u16> = "Island requires the Microsoft Edge WebView2 Runtime, which is missing on this PC.\n\nOpen Microsoft's official WebView2 download page now?\0"
+        let title: Vec<u16> = "Notch Island\0".encode_utf16().collect();
+        let msg: Vec<u16> = "Notch Island requires the Microsoft Edge WebView2 Runtime, which is missing on this PC.\n\nOpen Microsoft's official WebView2 download page now?\0"
             .encode_utf16()
             .collect();
         let choice = MessageBoxW(

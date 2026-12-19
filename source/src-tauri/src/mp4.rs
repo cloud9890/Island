@@ -40,8 +40,16 @@ pub struct Mp4 {
 }
 
 impl Mp4 {
+    #[cfg(test)]
     pub fn new(path: &Path, width: u32, height: u32, fps: u32, high: bool) -> Result<Self> {
-        Self::open(path, width, height, fps, high, false)
+        Self::open(
+            path,
+            width,
+            height,
+            fps,
+            if high { "high" } else { "normal" },
+            false,
+        )
     }
 
     pub fn open(
@@ -49,13 +57,18 @@ impl Mp4 {
         width: u32,
         height: u32,
         fps: u32,
-        high: bool,
+        quality: &str,
         audio: bool,
     ) -> Result<Self> {
         let runtime = Runtime::start()?;
         let w = width.next_multiple_of(2);
         let h = height.next_multiple_of(2);
-        let bitrate = (u64::from(w) * u64::from(h) * u64::from(fps) / if high { 6 } else { 12 })
+        let divisor = match quality {
+            "compact" => 20,
+            "high" => 6,
+            _ => 12,
+        };
+        let bitrate = (u64::from(w) * u64::from(h) * u64::from(fps) / divisor)
             .clamp(400_000, 48_000_000) as u32;
         unsafe {
             let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, None)?;

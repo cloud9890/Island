@@ -291,7 +291,7 @@ fn save_capture_png(state: &AppState, img: &RgbaImage, copy_clip: bool) -> Resul
 
 fn record_own_clip_image(app: &AppHandle, state: &AppState, path: &str, img: &RgbaImage, thumb: &Value) {
     let thumb_opt = thumb.as_str();
-    if let Some(item) = state.add_clip_image(path, img.width(), img.height(), thumb_opt, Some("Island")) {
+    if let Some(item) = state.add_clip_image(path, img.width(), img.height(), thumb_opt, Some("Notch Island")) {
         let _ = app.emit(
             "clipboard:new",
             json!({ "clip": item, "own": true, "again": false }),
@@ -307,7 +307,7 @@ fn record_own_clip_text(app: &AppHandle, state: &AppState, text: &str) {
                 .store(crate::win::clipboard_seq() as u64, std::sync::atomic::Ordering::SeqCst);
         }
     }
-    if let Some(item) = state.add_clip_text(text, Some("Island")) {
+    if let Some(item) = state.add_clip_text(text, Some("Notch Island")) {
         let _ = app.emit(
             "clipboard:new",
             json!({ "clip": item, "own": true, "again": false }),

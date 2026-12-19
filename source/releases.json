@@ -1,5 +1,87 @@
 [
   {
+    "version": "1.3.16",
+    "en": [
+      "Island is now Notch Island. Look for the blue N in the Windows tray, Start menu and Settings.",
+      "The new name keeps your existing settings, history, hotkeys and update channel."
+    ],
+    "ru": [
+      "Island теперь называется Notch Island. Ищите синюю букву N в трее Windows, меню «Пуск» и настройках.",
+      "При смене названия сохраняются настройки, история, горячие клавиши и канал обновлений."
+    ]
+  },
+  {
+    "version": "1.3.15",
+    "en": [
+      "Phone Drop uses local HTTPS. Check the certificate fingerprint in Shelf → Devices. Your browser may warn about Island’s self-signed certificate.",
+      "Match the code on your phone and PC. Allow a browser for one session or trust it for 30 days. Revoke access from Devices.",
+      "Connect up to eight approved browsers. Each has its own upload queue and download status. All approved devices can download offered files and send text to your clipboard."
+    ],
+    "ru": [
+      "Передача на телефон теперь работает по локальному HTTPS. Сверьте отпечаток сертификата в разделе «Полка → Устройства». Браузер может предупредить о самоподписанном сертификате.",
+      "Сверьте код на телефоне и ПК. Разрешите доступ на один сеанс или на 30 дней. Отозвать разрешение можно в разделе «Устройства».",
+      "Подключайте до восьми браузеров. У каждого своя очередь и статус загрузок. Все одобренные устройства могут скачивать предложенные файлы и отправлять текст в буфер обмена."
+    ]
+  },
+  {
+    "version": "1.3.14",
+    "en": [
+      "Phone Drop now has Send, Receive and History tabs. See files waiting on your PC and estimated time left for uploads.",
+      "Watch file progress and speed on the folded Island. Open the Shelf to see the transfer queue and your recent transfers.",
+      "History keeps up to 50 file transfers in memory. Clear it at any time without deleting files. Clipboard text stays out of transfer history."
+    ],
+    "ru": [
+      "На странице телефона появились вкладки отправки, получения и истории. Видно, сколько файлов готово к получению и сколько времени осталось до конца отправки.",
+      "Свёрнутый остров показывает скорость и ход передачи. Откройте полку, чтобы посмотреть очередь и недавние передачи.",
+      "В памяти хранится до 50 записей о передаче файлов. Историю можно очистить, не удаляя файлы. Текст из буфера обмена в неё не попадает."
+    ]
+  },
+  {
+    "version": "1.3.13",
+    "en": [
+      "Send files up to 32 GiB each from your phone. Two uploads can run at once with separate progress and speed indicators.",
+      "Pause, resume or cancel individual uploads. Keep the phone tab and QR session open to retry after a disconnect. Unfinished uploads expire after 30 minutes of inactivity.",
+      "Island checks each chunk before saving it and adds only complete files to the Shelf. Compatible browsers can resume downloads from your PC."
+    ],
+    "ru": [
+      "Отправляйте с телефона файлы размером до 32 ГиБ каждый. Два файла могут передаваться одновременно. Для каждого видны прогресс и скорость.",
+      "Приостанавливайте, возобновляйте или отменяйте отправку отдельных файлов. При обрыве связи оставьте вкладку и сеанс QR открытыми. Незавершённые передачи удаляются через 30 минут бездействия.",
+      "Island проверяет каждую часть файла и добавляет на полку только готовые файлы. Совместимые браузеры могут возобновлять загрузку с ПК."
+    ]
+  },
+  {
+    "version": "1.3.12",
+    "en": [
+      "Search the entire clipboard history by text or app, load older matches and paste directly from the results.",
+      "Copying the same text again brings the existing entry forward and keeps its pin. App exclusions now match text and images consistently.",
+      "Smart Clipboard recognizes transparent colors and more tracking parameters, and avoids treating common grouped numbers and IDs as phone numbers.",
+      "Pause and resume MP4 or GIF recording from the Island or command palette. Paused time is excluded, and Stop saves the recording even while paused.",
+      "Set separate computer and microphone levels for MP4. Choose 15, 24, 30 or 60 fps and a new Compact quality option for smaller files."
+    ],
+    "ru": [
+      "Ищите по тексту или приложению во всей истории буфера обмена, загружайте старые записи и вставляйте их из результатов поиска.",
+      "При повторном копировании текста запись поднимается в списке и остаётся закреплённой. Исключения приложений одинаково работают с текстом и изображениями.",
+      "Умный буфер обмена распознаёт цвета с прозрачностью и больше параметров отслеживания. Улучшена фильтрация чисел и идентификаторов при распознавании телефонов.",
+      "Приостанавливайте и продолжайте запись MP4 или GIF на острове или через палитру команд. Паузы не входят в длительность. Сохранить запись можно и во время паузы.",
+      "Настраивайте громкость компьютера и микрофона для MP4 отдельно. Выбирайте 15, 24, 30 или 60 кадров/с и компактное качество для уменьшения размера файла."
+    ]
+  },
+  {
+    "version": "1.3.11",
+    "en": [
+      "Check for updates in Settings and download the installer or portable ZIP without signing in to GitHub. Island verifies the file against the GitHub release checksum.",
+      "Automatic checks run at startup and every six hours when enabled. Updates stay available in Settings without interrupting your work.",
+      "Reopen Settings to see download progress or find a saved update. Island checks existing downloads before reusing them.",
+      "Choose which player to control and switch back to automatic selection. Album art can now appear with the track title, and synced lyrics follow the playback speed reported by Windows."
+    ],
+    "ru": [
+      "Проверяйте обновления в настройках и скачивайте установщик или переносимый ZIP без входа в GitHub. Island сверяет контрольную сумму с данными релиза GitHub.",
+      "При включённой автоматической проверке Island ищет обновления при запуске и каждые шесть часов. Новая версия доступна в настройках.",
+      "Вернитесь в настройки, чтобы увидеть ход загрузки или найти сохранённое обновление. Island проверяет уже скачанные файлы перед повторным использованием.",
+      "Выбирайте плеер для управления или вернитесь к автоматическому выбору. Обложка может появляться вместе с названием песни, а текст следует за скоростью воспроизведения, которую сообщает Windows."
+    ]
+  },
+  {
     "version": "1.3.10",
     "en": [
       "Previous, Next and seeking target the displayed Windows media session. The player reports rejected controls.",

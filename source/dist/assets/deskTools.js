@@ -1,6 +1,6 @@
-// Island desktop tools. UI dependencies come from the existing WebView bundles.
-const tracking = /^(?:utm_.+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|gbraid|wbraid)$/i;
-const signature = /^(?:sig|signature|x-(?:amz|goog)-signature|oauth_signature|hmac|x-signature)$/i;
+// Notch Island desktop tools. UI dependencies come from the existing WebView bundles.
+const tracking = /^(?:utm_.+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|gbraid|wbraid|twclid|ttclid|yclid|srsltid|_hsenc|_hsmi)$/i;
+const signature = /^(?:sig|signature|x-(?:amz|goog)-signature|oauth_signature|hmac|x-signature|x-ms-signature|x-amz-credential|x-goog-credential|key-pair-id)$/i;
 
 function cleanLink(text) {
   // Preserve the spelling and order of retained parameters, including signed values.
@@ -27,7 +27,7 @@ function emailDomain(text) {
   const parts = text.split("@");
   if (parts.length !== 2) return null;
   const [local, domain] = parts;
-  if (!local || local.length > 64 || domain.length > 253 || local.startsWith(".") ||
+  if (text.length > 254 || !local || local.length > 64 || domain.length > 253 || local.startsWith(".") ||
       local.endsWith(".") || local.includes("..") || /[\s<>()[\]\\,;:"]/u.test(local)) return null;
   const labels = domain.split(".");
   const label = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?$/u;
@@ -38,17 +38,48 @@ function emailDomain(text) {
 
 function phoneNumber(text) {
   if (text.length > 40) return null;
-  const value = text.replace(/[\u00a0\u202f]/g, " ");
+  const value = text.replace(/[\u00a0\u2007\u2009\u202f]/g, " ").replace(/[\u2010\u2011]/g, "-");
   if (!/^\+?[\d(][\d(). -]*\d$/.test(value)) return null;
   const digits = value.replace(/\D/g, "");
   if (digits.length < 7 || digits.length > 15) return null;
-  if (value.startsWith("+0") || /[.-]{2}|[.-] | [.-]/.test(value)) return null;
+  if ((value.startsWith("+") && digits.startsWith("0")) || /[.-]{2}|[.-] | [.-]/.test(value)) return null;
   // Avoid turning dates, decimals, version numbers and IPs into dial strings.
   if (/^\d{4}[-. ]\d{1,2}[-. ]\d{1,2}$|^\d{1,2}[-. ]\d{1,2}[-. ]\d{2,4}$/.test(value)) return null;
   if (value.includes(".") && !/^(?:\+?\d{1,3}\.)?\d{3}\.\d{3}\.\d{4}$/.test(value)) return null;
   if (/[()]/.test(value) && !/^(?:\+?\d{1,3} ?)?\(\d{2,5}\) ?[\d -]+$/.test(value)) return null;
-  if (!value.startsWith("+") && /^(?:\d{4} ){3}\d{1,4}$/.test(value)) return null;
+  if (!value.startsWith("+")) {
+    // Grouped amounts, identification numbers and payment cards.
+    if (/^\d{1,3}(?: \d{3}){2,}$/.test(value) ||
+        /^\d{4}(?:[ -]\d{4}){2}(?:[ -]\d{1,4})?$/.test(value) ||
+        /^\d{4}[ -]\d{6}[ -]\d{5}$/.test(value) ||
+        /^\d{3}-\d{2}-\d{4}$/.test(value)) return null;
+    if (digits.length > 12 && !value.startsWith("00")) return null;
+  }
+  if (/^(\d)\1+$/.test(digits) || value.split(/[ .-]+/).length > 6) return null;
   return (value.startsWith("+") ? "+" : "") + digits;
+}
+
+function parseRgb(text) {
+  const match = /^rgba?\(([^()]*)\)$/i.exec(text);
+  if (!match) return null;
+  const body = match[1].trim();
+  const legacy = body.includes(",");
+  const sides = body.split("/");
+  if (sides.length > 2 || (legacy && sides.length !== 1)) return null;
+  const parts = legacy ? body.split(",").map(v => v.trim()) : sides[0].trim().split(/\s+/);
+  const alpha = legacy && parts.length === 4 ? parts.pop() : sides[1]?.trim();
+  if (parts.length !== 3) return null;
+  if (legacy && parts.some(v => v.endsWith("%") !== parts[0].endsWith("%"))) return null;
+  const values = [];
+  if (alpha !== undefined) parts.push(alpha);
+  for (const [index, part] of parts.entries()) {
+    const number = /^(\d+(?:\.\d+)?|\.\d+)(%)?$/.exec(part);
+    if (!number) return null;
+    const max = number[2] ? 100 : index === 3 ? 1 : 255;
+    if (Number(number[1]) > max) return null;
+    values.push(Math.round(Number(number[1]) * 255 / max));
+  }
+  return values;
 }
 
 function jsonVersions(text) {
@@ -88,14 +119,17 @@ export function clipboardActions(raw, tr) {
       if (!url.username && !url.password) offer(tr("Чистая ссылка", "Clean link"), cleanLink(text));
       offer(tr("Домен", "Domain"), url.hostname);
     } catch { return []; }
-  } else if (/^#(?:[a-f\d]{3}|[a-f\d]{6})$/i.test(text)) {
-    const hex = text.length === 4 ? text.slice(1).replace(/./g, "$&$&") : text.slice(1);
+  } else if (/^#(?:[a-f\d]{3,4}|[a-f\d]{6}|[a-f\d]{8})$/i.test(text)) {
+    const hex = text.length <= 5 ? text.slice(1).replace(/./g, "$&$&") : text.slice(1);
     const rgb = hex.match(/../g).map(n => parseInt(n, 16));
-    offer("RGB", "rgb(" + rgb.join(", ") + ")", text);
-  } else if (/^rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/i.test(text)) {
-    const rgb = text.match(/\d+/g).map(Number);
-    if (rgb.every(n => n <= 255)) {
-      const hex = "#" + rgb.map(n => n.toString(16).padStart(2, "0")).join("").toUpperCase();
+    if (rgb.length === 4) {
+      const alpha = Number((rgb.pop() / 255).toFixed(4));
+      offer("RGBA", "rgba(" + [...rgb, alpha].join(", ") + ")", text);
+    } else offer("RGB", "rgb(" + rgb.join(", ") + ")", text);
+  } else if (/^rgba?\(/i.test(text)) {
+    const channels = parseRgb(text);
+    if (channels) {
+      const hex = "#" + channels.map(n => n.toString(16).padStart(2, "0")).join("").toUpperCase();
       offer("HEX", hex, hex);
     }
   } else if (/^[{[]/.test(text)) {

@@ -57,10 +57,11 @@ struct Endpoint {
     client: IAudioClient,
     label: &'static str,
     next: Option<i64>,
+    level: i32,
 }
 
 impl Endpoint {
-    fn open(mic: bool) -> Result<Self, String> {
+    fn open(mic: bool, level: u32) -> Result<Self, String> {
         let label = if mic { "Microphone" } else { "Computer audio" };
         let initialize = || -> windows::core::Result<Self> {
             unsafe {
@@ -90,6 +91,7 @@ impl Endpoint {
                     client,
                     label,
                     next: None,
+                    level: level.min(100) as i32,
                 })
             }
         };
@@ -142,7 +144,7 @@ impl Endpoint {
                     .unwrap_or(measured);
                 self.next = Some(start + i64::from(count));
                 if let Some(bytes) = samples {
-                    mix.add(start, bytes);
+                    mix.add(start, bytes, self.level);
                 }
                 self.reader.ReleaseBuffer(count)?;
             }
@@ -166,7 +168,7 @@ struct Mix {
 }
 
 impl Mix {
-    fn add(&mut self, first: i64, bytes: &[u8]) {
+    fn add(&mut self, first: i64, bytes: &[u8], level: i32) {
         let offset = first - self.written as i64;
         let skip = (-offset).max(0) as usize;
         let begin = offset.max(0) as usize;
@@ -183,8 +185,8 @@ impl Mix {
             .range_mut(begin..end)
             .zip(samples.chunks_exact(4))
         {
-            dst[0] += i32::from(i16::from_le_bytes([src[0], src[1]]));
-            dst[1] += i32::from(i16::from_le_bytes([src[2], src[3]]));
+            dst[0] += i32::from(i16::from_le_bytes([src[0], src[1]])) * level;
+            dst[1] += i32::from(i16::from_le_bytes([src[2], src[3]])) * level;
         }
     }
 
@@ -196,7 +198,8 @@ impl Mix {
             for dst in &mut frames[..count] {
                 if let Some(pair) = self.pending.pop_front() {
                     *dst = pair.map(|v| {
-                        let value = if both { v / 2 } else { v };
+                        // Preserve the headroom of the selected mix.
+                        let value = v / if both { 200 } else { 100 };
                         value.clamp(i16::MIN as i32, i16::MAX as i32) as i16
                     });
                 }
@@ -214,16 +217,22 @@ pub struct RecordingAudio {
     endpoints: Vec<Endpoint>,
     origin: i64,
     mix: Mix,
+    combined: bool,
 }
 
 impl RecordingAudio {
-    pub fn start(mode: &str) -> Result<Self, String> {
+    pub fn start(
+        mode: &str,
+        system_level: u32,
+        mic_level: u32,
+        offset: i64,
+    ) -> Result<Self, String> {
         let mut endpoints = Vec::new();
-        if matches!(mode, "system" | "both") {
-            endpoints.push(Endpoint::open(false)?);
+        if system_level != 0 && matches!(mode, "system" | "both") {
+            endpoints.push(Endpoint::open(false, system_level)?);
         }
-        if matches!(mode, "mic" | "both") {
-            endpoints.push(Endpoint::open(true)?);
+        if mic_level != 0 && matches!(mode, "mic" | "both") {
+            endpoints.push(Endpoint::open(true, mic_level)?);
         }
         if endpoints.is_empty() {
             return Err("Unknown recording audio source".into());
@@ -232,11 +241,19 @@ impl RecordingAudio {
             unsafe { input.client.Start() }
                 .map_err(|e| format!("Cannot start {}. {e}", input.label))?;
         }
-        let origin = qpc_time().map_err(|e| e.to_string())?;
+        // Reopen devices on resume. Map new packet timestamps onto the
+        // first unwritten sample, without any wall time spent paused.
+        let origin = qpc_time().map_err(|e| e.to_string())? - offset;
+        let written = (offset as u64 * RATE as u64) / SECOND as u64;
         Ok(Self {
             endpoints,
             origin,
-            mix: Mix::default(),
+            // Muting one channel must not raise the level of the other.
+            combined: mode == "both",
+            mix: Mix {
+                written,
+                pending: VecDeque::new(),
+            },
         })
     }
 
@@ -253,7 +270,6 @@ impl RecordingAudio {
         } else {
             end.saturating_sub(LOOKAHEAD)
         };
-        self.mix
-            .write_until(writer, until, self.endpoints.len() == 2)
+        self.mix.write_until(writer, until, self.combined)
     }
 }

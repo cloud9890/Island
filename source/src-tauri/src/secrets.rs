@@ -8,7 +8,9 @@ use windows::Win32::Security::Cryptography::{
 };
 
 const PREFIX: &str = "dpapi:v1:";
-const KEYS: [&str; 4] = [
+const KEYS: [&str; 6] = [
+    "phone_tls_v1",
+    "phone_trust_v1",
     "ai_api_key",
     "stt_api_key",
     "obs_password",

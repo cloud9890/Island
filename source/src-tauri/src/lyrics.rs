@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 pub fn parse_lrc_lines(raw: &str) -> Vec<Value> {
     let mut out = Vec::new();
+    let raw = raw.trim_start_matches('\u{feff}');
     let offset = raw
         .lines()
         .find_map(|line| {
@@ -18,7 +19,7 @@ pub fn parse_lrc_lines(raw: &str) -> Vec<Value> {
                 .ok()
         })
         .unwrap_or_default();
-    for line in raw.trim_start_matches('\u{feff}').lines() {
+    for line in raw.lines() {
         let mut rest = line.trim();
         let mut times = Vec::new();
         while let Some(after) = rest.strip_prefix('[') {
@@ -50,7 +51,7 @@ pub fn parse_lrc_lines(raw: &str) -> Vec<Value> {
 }
 
 static VIDEO_LABEL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?ix)\s*(?:[\[(|]\s*|\s+[-\u{2013}\u{2014}]\s+)(?:official\s+)?(?:music\s+video|video|audio|lyric(?:s|\s+video)?|visuali[sz]er|hd|4k)(?:\s+(?:hd|4k))?\s*[\])]*\s*$").unwrap()
+    Regex::new(r"(?ix)\s*(?:[\[(|]\s*|\s+[-\u{2013}\u{2014}]\s+)(?:official\s+)?(?:music\s+video|video|audio|lyrics?(?:\s+video)?|visuali[sz]er|hd|4k)(?:\s+(?:hd|4k))?\s*[\])]*\s*$").unwrap()
 });
 static CHANNEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\s*(?:-\s*topic|vevo)\s*$").unwrap());

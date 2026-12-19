@@ -26,3 +26,22 @@
 .release-history summary:hover { color: #c8d1ff; }
 .release-history summary:focus-visible { outline: 2px solid #a6b5ff; outline-offset: -2px; }
 .release-history details ul { margin-top: 0; }
+
+.island-updates { padding: 14px 16px; font-size: 13px; color: #ffffffcb; }
+.update-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.update-actions button {
+  background: #ffffff14; border-radius: 8px; min-height: 34px; padding: 6px 12px;
+  color: white; font-weight: 500; cursor: pointer;
+}
+.update-actions button:hover { background: #ffffff22; }
+.update-actions button:disabled { opacity: .6; cursor: wait; }
+.update-actions button:focus-visible { outline: 2px solid #a6b5ff; outline-offset: 2px; }
+.update-actions .update-primary { background: #a6b5ff; color: #12141c; }
+.update-actions .update-primary:hover { background: #bec9ff; }
+.update-actions .update-link { background: transparent; color: #b7c3ff; }
+.island-updates [role]:not(:empty) { margin-top: 10px; overflow-wrap: anywhere; }
+.island-updates [role="alert"] { color: #ffb8ac; }
+.update-notes { margin-top: 10px; line-height: 1.55; }
+.update-notes summary { cursor: pointer; color: #b7c3ff; }
+.update-notes div { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.island-updates progress { width: 100%; accent-color: #a6b5ff; margin-top: 6px; }

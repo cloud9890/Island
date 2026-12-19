@@ -762,7 +762,7 @@ pub async fn web_ai_window(app: AppHandle, service: Option<String>) -> Result<bo
                 Some(args) => builder.additional_browser_args(args),
                 None => builder,
             };
-            builder.title("Island Web AI")
+            builder.title("Notch Island Web AI")
                 .inner_size(520.0, 740.0)
                 .build()
                 .is_ok()

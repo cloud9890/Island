@@ -604,7 +604,7 @@ fn handle_hook_event(app: &AppHandle, agent: &str, payload: Value) -> Option<Val
                 Some((verdict, _)) if verdict == "deny" => Some(json!({
                     "hookSpecificOutput": {
                         "hookEventName": "PermissionRequest",
-                        "decision": { "behavior": "deny", "message": "Denied from Island" }
+                        "decision": { "behavior": "deny", "message": "Denied from Notch Island" }
                     }
                 })),
                 _ => None,

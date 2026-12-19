@@ -1,0 +1,43 @@
+.phone-live{position:relative;display:flex;align-items:center;gap:9px;padding:0 16px;width:100%;height:100%;font-size:12px;font-variant-numeric:tabular-nums;overflow:hidden}
+.phone-live b,.phone-job b{color:#a6b6ff}
+.phone-live b{font-size:17px}
+.phone-live-name,.phone-offer span,.phone-job span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;text-align:left}
+.phone-live-rate,.phone-job small,.phone-list p,.phone-offers small{opacity:.76}
+.phone-live i{position:absolute;bottom:0;left:0;height:2px;background:#9bafff}
+.phone-list{display:flex;flex-direction:column;min-height:0;flex:1;font-size:11.5px}
+.phone-switch,.phone-job div,.phone-offer,.phone-job small{display:flex;align-items:center;gap:5px}
+.phone-switch{border-bottom:1px solid #ffffff14}
+.phone-switch button{flex:1;padding:3px 0 5px;opacity:.65;border-bottom:2px solid transparent}
+.phone-switch button[aria-pressed=true]{opacity:1;border-color:#a6b6ff}
+.phone-scroll{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-right:3px}
+.phone-list p{margin:9px 0;line-height:1.4}
+.phone-job{padding:6px 0;border-bottom:1px solid #ffffff12}
+.phone-job small{justify-content:space-between;font-size:10.5px;font-variant-numeric:tabular-nums}
+.phone-job strong{font-weight:500}
+.phone-job progress{display:block;width:100%;height:4px;margin-top:4px;accent-color:#a6b6ff}
+.phone-offers{padding-top:6px}
+.phone-offer button{font-size:16px;width:19px}
+.phone-offer button:hover,.phone-clear:hover{color:#ff938e}
+.phone-clear{font-size:11px;color:#acbcff;padding:4px 0}
+.phone-offer small,.phone-offers>small{font-size:10.5px}
+
+.phone-access-button{flex:1;min-width:0;height:28px;border-radius:9px;background:#adbfff1a;color:#b8c6ff;font-size:11.5px}
+.phone-devices{display:flex;min-width:0;min-height:0;flex:1;gap:14px;font-size:11.5px}
+.phone-pair{display:flex;align-items:center;justify-content:center;gap:6px;flex-direction:column;width:142px;flex-shrink:0}
+.phone-pair img{width:138px;height:138px;border-radius:11px}
+.phone-pair span{font-size:10.5px;overflow-wrap:anywhere;user-select:text;text-align:center;opacity:.8}
+.phone-devices button{color:#b4c6ff;min-height:23px;font-size:11.5px;padding:1px 4px;border-radius:6px}
+.phone-devices button:hover,.phone-access-button:hover{background:#a6b6ff26}
+.phone-devices button:disabled{opacity:.5}
+.phone-people{flex:1;overflow-y:auto;min-width:0;overscroll-behavior:contain;padding-right:4px}
+.phone-person,.phone-heading,.phone-permit{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap}
+.phone-heading{font-size:14px;margin:2px 0 6px}
+.phone-person{padding:5px 0}
+.phone-person b{letter-spacing:1px;color:#bccaff;font-size:14px}
+.phone-person span{color:#b4c6ff}
+.phone-person small{display:block;font-size:10px;opacity:.72}
+.phone-people p{line-height:1.4;opacity:.8;margin:6px 0;overflow-wrap:anywhere}
+.phone-people code{font:10px/1.35 Consolas,monospace;user-select:text;word-break:break-word;color:#b4c6ff}
+.phone-request{border:1px solid #a6b6ff55;border-radius:12px;padding:3px 7px 7px;margin:6px 0;background:#a6b6ff0e}
+.phone-permit button{font-weight:550;padding:3px 5px;background:#a6b6ff1a}
+.phone-permit button:last-child,.phone-person button,.phone-people [role=alert]{color:#ffaca8}

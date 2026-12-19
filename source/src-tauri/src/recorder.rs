@@ -1,5 +1,5 @@
 //! Screen-region recording with explicit encoder errors and serialized session teardown.
-use crate::state::AppState;
+use crate::state::{AppState, Settings};
 use serde_json::{json, Value};
 use std::fs::File;
 use std::path::Path;
@@ -9,6 +9,39 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+enum RecordCommand {
+    Pause(Instant),
+    Resume,
+    Stop(Instant),
+}
+
+pub struct RecordingControl {
+    signal: mpsc::Sender<RecordCommand>,
+    pub snapshot: Option<Value>,
+}
+
+fn effective_sound(settings: &Settings) -> Result<&'static str, String> {
+    let (system, mic) = match settings.recording_sound.as_str() {
+        "system" => (true, false),
+        "mic" => (false, true),
+        "both" => (true, true),
+        "none" => (false, false),
+        _ => return Err("Select an audio source in recording settings.".into()),
+    };
+    // Never open a device that the user has muted in recording settings.
+    Ok(
+        match (
+            system && settings.recording_system_level > 0,
+            mic && settings.recording_mic_level > 0,
+        ) {
+            (true, true) => "both",
+            (true, false) => "system",
+            (false, true) => "mic",
+            (false, false) => "none",
+        },
+    )
+}
+
 #[tauri::command]
 pub async fn record_start(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     if state.recording_active.load(Ordering::SeqCst) {
@@ -17,13 +50,16 @@ pub async fn record_start(app: AppHandle, state: State<'_, AppState>) -> Result<
     let (x, y, w, h) = crate::capture::virtual_screen_bounds();
     let (format, sound) = {
         let settings = state.settings.lock();
-        (settings.record_format.clone(), settings.recording_sound.clone())
+        (settings.record_format.clone(), effective_sound(&settings)?)
     };
     crate::capture::start_overlay(
-        &app, (x, y, w, h), None,
+        &app,
+        (x, y, w, h),
+        None,
         json!({ "mode": "record", "frame": Value::Null, "below": 0,
             "format": format, "sound": sound }),
-    ).await?;
+    )
+    .await?;
     Ok(json!({ "started": true }))
 }
 
@@ -66,7 +102,7 @@ impl Encoder {
                 .map_err(|e| e.to_string())?;
             Ok(Self::Gif(encoder))
         } else {
-            crate::mp4::Mp4::new(path, w as u32, h as u32, fps, quality == "high")
+            crate::mp4::Mp4::open(path, w as u32, h as u32, fps, quality, false)
                 .map(Self::Mp4)
                 .map_err(|e| {
                     format!(
@@ -141,32 +177,39 @@ fn record_frames(
     mut sound: Option<crate::record_audio::RecordingAudio>,
     area: (i32, i32, i32, i32),
     fps: u32,
-    stop: &Receiver<Instant>,
+    commands: &Receiver<RecordCommand>,
     clock: Instant,
-) -> Result<Duration, String> {
+    offset: i64,
+) -> Result<(bool, i64), String> {
     let (x, y, w, h) = area;
     let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
-    let ticks =
-        |instant: Instant| (instant.saturating_duration_since(clock).as_nanos() / 100) as i64;
+    let ticks = |instant: Instant| {
+        offset + (instant.saturating_duration_since(clock).as_nanos() / 100) as i64
+    };
     let capture = || crate::capture::capture_gdi_region(x, y, w, h).map(|image| image.into_raw());
     let mut pixels = capture()?;
-    let mut time = 0;
+    let mut time = offset;
     let mut deadline = clock + interval;
     loop {
         // Keep one frame pending until its actual end is known. Encoding can
         // take longer than a frame interval, especially for large GIFs.
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let end = match stop.recv_timeout(remaining) {
-            Ok(stopped) => Some(stopped),
+        let end = match commands.recv_timeout(remaining) {
+            Ok(RecordCommand::Stop(at)) => Some((false, at)),
+            Ok(RecordCommand::Pause(at)) => Some((true, at)),
+            Ok(RecordCommand::Resume) => continue,
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Err("Recording interrupted".into()),
         };
-        if let Some(stopped) = end {
+        if let Some((paused, at)) = end {
+            // Finish the pending frame at the control timestamp, even if
+            // encoding took longer. Ensure at least one audio sample.
+            let boundary = ticks(at).max(time + 1).max(offset + 209);
             if let (Encoder::Mp4(writer), Some(audio)) = (&*encoder, &mut sound) {
-                audio.write(writer, ticks(stopped), true)?;
+                audio.write(writer, boundary, true)?;
             }
-            encoder.frame(w, h, &mut pixels, time, (ticks(stopped) - time).max(1))?;
-            return Ok(stopped.saturating_duration_since(clock));
+            encoder.frame(w, h, &mut pixels, time, boundary - time)?;
+            return Ok((paused, boundary));
         }
         let next = Instant::now();
         let next_time = ticks(next);
@@ -185,6 +228,104 @@ fn record_frames(
         {
             deadline = next + interval;
         }
+    }
+}
+
+struct Session<'a> {
+    app: &'a AppHandle,
+    commands: &'a Receiver<RecordCommand>,
+    settings: &'a Settings,
+    area: (i32, i32, i32, i32),
+    format: &'a str,
+    sound: &'a str,
+    fps: u32,
+}
+
+impl Session<'_> {
+    fn notify(&self, event: &str, offset: i64, paused: bool, error: Option<String>) -> bool {
+        let info = json!({
+            "startedAt": AppState::now_ms(), "elapsedMs": offset / 10_000,
+            "format": self.format, "sound": self.sound, "paused": paused,
+            "error": error,
+        });
+        let state = self.app.state::<AppState>();
+        {
+            let mut control = state.recording_control.lock();
+            let Some(control) = control.as_mut() else {
+                // Stop may arrive while Windows is opening an audio endpoint.
+                return false;
+            };
+            control.snapshot = Some(info.clone());
+        }
+        let _ = self.app.emit(event, info);
+        true
+    }
+
+    fn start_audio(
+        &self,
+        offset: i64,
+    ) -> Result<Option<crate::record_audio::RecordingAudio>, String> {
+        if self.sound == "none" {
+            return Ok(None);
+        }
+        crate::record_audio::RecordingAudio::start(
+            &self.settings.recording_sound,
+            self.settings.recording_system_level,
+            self.settings.recording_mic_level,
+            offset,
+        )
+        .map(Some)
+    }
+
+    fn run(&self, encoder: &mut Encoder) -> Result<Duration, String> {
+        let mut offset = 0;
+        let mut audio = self.start_audio(offset)?;
+        let mut clock = Instant::now();
+        if !self.notify("record:started", offset, false, None) {
+            return Err("Recording stopped before its first frame".into());
+        }
+        loop {
+            // Each segment owns its capture buffers and audio endpoints.
+            // The encoder stays open across all segments in this file.
+            let (paused, end) = record_frames(
+                encoder,
+                audio,
+                self.area,
+                self.fps,
+                self.commands,
+                clock,
+                offset,
+            )?;
+            offset = end;
+            if !paused {
+                break;
+            }
+            if !self.notify("record:state", offset, true, None) {
+                break;
+            }
+            loop {
+                match self.commands.recv().map_err(|_| "Recording interrupted")? {
+                    RecordCommand::Pause(_) => continue,
+                    RecordCommand::Stop(_) => return Ok(Duration::from_nanos(offset as u64 * 100)),
+                    RecordCommand::Resume => match self.start_audio(offset) {
+                        Ok(input) => {
+                            audio = input;
+                            clock = Instant::now();
+                            if !self.notify("record:state", offset, false, None) {
+                                return Ok(Duration::from_nanos(offset as u64 * 100));
+                            }
+                            break;
+                        }
+                        // Keep completed segments available for Stop if a
+                        // selected audio device disappears during a pause.
+                        Err(message) => {
+                            self.notify("record:state", offset, true, Some(message));
+                        }
+                    },
+                }
+            }
+        }
+        Ok(Duration::from_nanos(offset as u64 * 100))
     }
 }
 
@@ -218,14 +359,15 @@ fn begin(
     format: Option<String>,
 ) -> Result<Value, String> {
     let settings = state.settings.lock().clone();
-    let fmt = format.unwrap_or(settings.record_format);
+    let fmt = format.unwrap_or_else(|| settings.record_format.clone());
     if fmt != "gif" && fmt != "mp4" {
         return Err("Supported recording formats are GIF and MP4".into());
     }
-    let sound = if fmt == "gif" { "none".to_owned() } else { settings.recording_sound };
-    if !matches!(sound.as_str(), "none" | "system" | "mic" | "both") {
-        return Err("Select an audio source in recording settings.".into());
-    }
+    let sound = if fmt == "gif" {
+        "none"
+    } else {
+        effective_sound(&settings)?
+    };
     let (vx, vy, vw, vh) = crate::capture::virtual_screen_bounds();
     let (rx, rw) = region_axis(x.unwrap_or(0.0), w.unwrap_or(1.0), vx, vw)?;
     let (ry, rh) = region_axis(y.unwrap_or(0.0), h.unwrap_or(1.0), vy, vh)?;
@@ -240,12 +382,15 @@ fn begin(
         AppState::gen_token(),
         fmt
     ));
-    let (signal, stop) = mpsc::channel();
-    let mut slot = state.recording_stop.lock();
+    let (signal, commands) = mpsc::channel();
+    let mut slot = state.recording_control.lock();
     if state.recording_active.load(Ordering::SeqCst) {
         return Ok(json!({ "alreadyRunning": true }));
     }
-    *slot = Some(signal);
+    *slot = Some(RecordingControl {
+        signal,
+        snapshot: None,
+    });
     state.recording_active.store(true, Ordering::SeqCst);
     let app_c = app.clone();
     let spawned = std::thread::Builder::new().name("island-recorder".into()).spawn(move || {
@@ -255,27 +400,24 @@ fn begin(
                 Encoder::new(&path, &fmt, rw, rh, fps, &settings.recording_quality)?
             } else {
                 let writer = crate::mp4::Mp4::open(&path, rw as u32, rh as u32, fps,
-                    settings.recording_quality == "high", true)
+                    &settings.recording_quality, true)
                     .map_err(|e| format!("Windows could not start MP4 with AAC audio. {e}"))?;
                 Encoder::Mp4(writer)
             };
-            if stop.try_recv().is_ok() {
+            if matches!(commands.try_recv(), Ok(RecordCommand::Stop(_))) {
                 return Err("Recording stopped before its first frame".into());
             }
-            // The MP4 writer owns COM. Stop and release WASAPI before finalizing it.
-            let audio = if sound == "none" { None } else {
-                Some(crate::record_audio::RecordingAudio::start(&sound)?)
+            let session = Session {
+                app: &app_c, commands: &commands, settings: &settings, area: (rx, ry, rw, rh),
+                format: &fmt, sound, fps,
             };
-            let started_at = AppState::now_ms();
-            let clock = Instant::now();
-            let _ = app_c.emit("record:started", json!({ "startedAt": started_at, "format": fmt, "sound": sound }));
-            let duration = record_frames(&mut encoder, audio, (rx, ry, rw, rh), fps, &stop, clock)?;
+            let duration = session.run(&mut encoder)?;
             encoder.finish()?;
             if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() == 0 { return Err("Recording is empty".into()); }
             Ok(duration)
         })).unwrap_or_else(|_| Err("Recording failed unexpectedly".into()));
         if let Some(st) = app_c.try_state::<AppState>() {
-            let mut slot = st.recording_stop.lock();
+            let mut slot = st.recording_control.lock();
             match result {
                 Ok(duration) => { let _ = app_c.emit("record:done", json!({ "path": path, "format": fmt, "durationMs": duration.as_millis() as u64, "thumb": Value::Null, "width": rw, "height": rh })); }
                 Err(message) => { let _ = std::fs::remove_file(&path); let _ = app_c.emit("record:error", message); }
@@ -293,9 +435,28 @@ fn begin(
 }
 
 #[tauri::command]
+pub async fn record_pause(state: State<'_, AppState>, paused: bool) -> Result<bool, String> {
+    let control = state.recording_control.lock();
+    let control = control
+        .as_ref()
+        .filter(|c| c.snapshot.is_some())
+        .ok_or("Recording unavailable")?;
+    let command = if paused {
+        RecordCommand::Pause(Instant::now())
+    } else {
+        RecordCommand::Resume
+    };
+    control
+        .signal
+        .send(command)
+        .map_err(|_| "Recording ended")?;
+    Ok(true)
+}
+
+#[tauri::command]
 pub async fn record_stop(state: State<'_, AppState>) -> Result<bool, String> {
-    if let Some(signal) = state.recording_stop.lock().take() {
-        let _ = signal.send(Instant::now());
+    if let Some(control) = state.recording_control.lock().take() {
+        let _ = control.signal.send(RecordCommand::Stop(Instant::now()));
     }
     // The worker owns the active flag until the encoder is finalized and closed.
     Ok(true)

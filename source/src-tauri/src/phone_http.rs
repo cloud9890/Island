@@ -1,4 +1,4 @@
-//! Bounded HTTP/1.1 transport for phone transfers. One request per connection.
+//! Bounded HTTPS transport for phone transfers. One request per connection.
 //! Browser File/string uploads include Content-Length; chunked uploads are rejected.
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 use tiny_http::{HTTPVersion, Header, Method, Response};
 
 pub const MAX_UPLOAD: u64 = 256 * 1024 * 1024;
+pub const CHUNK: u64 = 4 * 1024 * 1024;
 pub const MAX_TEXT: u64 = 64 * 1024;
 static CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 struct Permit;
 fn acquire_permit() -> Option<Permit> {
     let mut current = CONNECTIONS.load(Ordering::SeqCst);
     loop {
-        if current >= 4 {
+        if current >= 16 {
             return None;
         }
         match CONNECTIONS.compare_exchange_weak(
@@ -36,8 +37,38 @@ impl Drop for Permit {
     }
 }
 
+type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+enum Wire {
+    Tls(Box<Tls>),
+    #[cfg(test)]
+    Local(TcpStream),
+}
+impl Wire {
+    fn io(&mut self) -> &mut dyn Duplex {
+        match self {
+            Wire::Tls(stream) => stream.as_mut(),
+            #[cfg(test)]
+            Wire::Local(socket) => socket,
+        }
+    }
+}
+trait Duplex: Read + Write {}
+impl<T: Read + Write> Duplex for T {}
+impl Drop for Wire {
+    fn drop(&mut self) {
+        match self {
+            Wire::Tls(stream) => {
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+            }
+            #[cfg(test)]
+            Wire::Local(_) => {}
+        }
+    }
+}
+
 struct Transport {
-    socket: TcpStream,
+    socket: Arc<parking_lot::Mutex<Wire>>,
     stop: Arc<AtomicBool>,
     deadline: Instant,
 }
@@ -57,15 +88,12 @@ impl Read for Transport {
         let idle_deadline = Instant::now() + Duration::from_secs(10);
         loop {
             self.check()?;
-            match self.socket.read(buf) {
+            match self.socket.lock().io().read(buf) {
                 Err(e)
                     if matches!(
                         e.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) && Instant::now() < idle_deadline =>
-                {
-                    ()
-                }
+                    ) && Instant::now() < idle_deadline => {}
                 result => return result,
             }
         }
@@ -74,10 +102,10 @@ impl Read for Transport {
 impl Write for Transport {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.check()?;
-        self.socket.write(buf)
+        self.socket.lock().io().write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.socket.flush()
+        self.socket.lock().io().flush()
     }
 }
 
@@ -90,6 +118,10 @@ pub struct Request {
     _permit: Permit,
 }
 impl Request {
+    pub fn bind_device(&mut self, revoked: Arc<AtomicBool>) {
+        self.body.get_mut().get_mut().stop = revoked.clone();
+        self.writer.stop = revoked;
+    }
     pub fn method(&self) -> &Method {
         &self.method
     }
@@ -109,6 +141,8 @@ impl Request {
         let response = response
             .with_header(Header::from_bytes("Connection", "close").unwrap())
             .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+            .with_header(Header::from_bytes("X-Content-Type-Options","nosniff").unwrap())
+            .with_header(Header::from_bytes("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").unwrap())
             .with_header(Header::from_bytes("Referrer-Policy", "no-referrer").unwrap());
         response.raw_print(
             &mut self.writer,
@@ -128,18 +162,33 @@ fn reject(writer: &mut Transport, code: u16, message: &str) {
         .raw_print(writer, HTTPVersion(1, 1), &[], false, None);
 }
 
+#[cfg(test)]
 fn parse(
     socket: TcpStream,
     stop: Arc<AtomicBool>,
     token: &str,
     permit: Permit,
 ) -> io::Result<Option<Request>> {
-    // Windows can inherit FIONBIO from the nonblocking accept socket.
+    configure(&socket)?;
+    parse_request(Wire::Local(socket), stop, token, permit)
+}
+
+fn configure(socket: &TcpStream) -> io::Result<()> {
     socket.set_nonblocking(false)?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+    socket.set_nodelay(true)
+}
+
+fn parse_request(
+    wire: Wire,
+    stop: Arc<AtomicBool>,
+    token: &str,
+    permit: Permit,
+) -> io::Result<Option<Request>> {
+    let socket = Arc::new(parking_lot::Mutex::new(wire));
     let mut writer = Transport {
-        socket: socket.try_clone()?,
+        socket: socket.clone(),
         stop: stop.clone(),
         deadline: Instant::now() + Duration::from_secs(600),
     };
@@ -186,7 +235,12 @@ fn parse(
     };
     let url = parts[1].to_owned();
     let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
-    if !url::form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "t" && v == token) {
+    // The landing page accepts a returning device cookie. All other
+    // requests need the session token as well as approval in the handler.
+    let landing = method == Method::Get && url.split('?').next() == Some("/");
+    if !landing
+        && !url::form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "t" && v == token)
+    {
         reject(&mut writer, 403, "Invalid or expired QR link");
         return Ok(None);
     }
@@ -227,11 +281,20 @@ fn parse(
         reject(&mut writer, 411, "Content-Length is required");
         return Ok(None);
     }
-    let limit = if url.split('?').next() == Some("/text") {
-        MAX_TEXT
-    } else {
-        MAX_UPLOAD
+    let limit = match url.split('?').next() {
+        Some("/text") => MAX_TEXT,
+        Some("/cancel" | "/pause") => 0,
+        Some("/upload")
+            if url::form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "id") =>
+        {
+            CHUNK
+        }
+        _ => MAX_UPLOAD,
     };
+    // Keep the socket idle timeout and stop flag for long downloads.
+    if method == Method::Get && url.starts_with("/dl/") {
+        writer.deadline = Instant::now() + Duration::from_secs(24 * 3600);
+    }
     let length = length.unwrap_or(0);
     if length > limit {
         reject(&mut writer, 413, "Transfer exceeds the size limit");
@@ -255,10 +318,17 @@ pub fn serve(
     listener: TcpListener,
     stop: Arc<AtomicBool>,
     token: String,
+    tls: Arc<rustls::ServerConfig>,
+    cleanup: impl Fn(),
     handler: impl Fn(Request) + Send + Sync + 'static,
 ) {
     let handler = Arc::new(handler);
+    let mut last_cleanup = Instant::now();
     while !stop.load(Ordering::SeqCst) {
+        if last_cleanup.elapsed() >= Duration::from_secs(60) {
+            cleanup();
+            last_cleanup = Instant::now();
+        }
         match listener.accept() {
             Ok((socket, _)) => {
                 let Some(permit) = acquire_permit() else {
@@ -268,16 +338,24 @@ pub fn serve(
                 let stop = stop.clone();
                 let token = token.clone();
                 let handler = handler.clone();
+                let tls = tls.clone();
                 let _ = std::thread::Builder::new()
                     .name("phone-transfer".into())
                     .spawn(move || {
-                        if let Ok(Some(req)) = parse(socket, stop, &token, permit) {
+                        if configure(&socket).is_err() {
+                            return;
+                        }
+                        let Ok(conn) = rustls::ServerConnection::new(tls) else {
+                            return;
+                        };
+                        let wire = Wire::Tls(Box::new(Tls::new(conn, socket)));
+                        if let Ok(Some(req)) = parse_request(wire, stop, &token, permit) {
                             handler(req);
                         }
                     });
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50))
+                std::thread::sleep(Duration::from_millis(15))
             }
             Err(_) => break,
         }

@@ -482,7 +482,7 @@ fn collect_configured_bindings(state: &AppState) -> Vec<(String, String, HotkeyA
         ("Through mode".into(), s.hotkey_through, HotkeyAction::Setting(SettingHotkeyKind::Through)),
         ("VPN on / off".into(), s.hotkey_vpn, HotkeyAction::Setting(SettingHotkeyKind::Vpn)),
         ("Music pill view".into(), s.hotkey_media_pill, HotkeyAction::Setting(SettingHotkeyKind::MediaPill)),
-        ("Island theme".into(), s.hotkey_theme, HotkeyAction::Setting(SettingHotkeyKind::Theme)),
+        ("Notch Island theme".into(), s.hotkey_theme, HotkeyAction::Setting(SettingHotkeyKind::Theme)),
         ("Web AI".into(), s.hotkey_web_ai, HotkeyAction::Setting(SettingHotkeyKind::WebAi)),
         ("Voice command".into(), s.hotkey_voice_command, HotkeyAction::Setting(SettingHotkeyKind::VoiceCommand)),
         ("Hide over full-screen programs".into(), s.hotkey_fullscreen, HotkeyAction::Setting(SettingHotkeyKind::Fullscreen)),
@@ -619,7 +619,7 @@ fn sync_hotkeys_inner(app: &AppHandle) -> Vec<String> {
         match parse_shortcut(trimmed) {
             Ok(shortcut) => {
                 if map.contains_key(&shortcut.id()) {
-                    problems.push(format!("{}: {} is already assigned to another Island action", label, trimmed));
+                    problems.push(format!("{}: {} is already assigned to another Notch Island action", label, trimmed));
                     continue;
                 }
                 match gs.register(shortcut) {

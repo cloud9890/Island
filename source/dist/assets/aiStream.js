@@ -10,7 +10,7 @@ export function startAiStream(send, handlers, listen, api, tr) {
 
   async function cleanup(action) {
     try { await action(); }
-    catch (error) { console.warn("Island AI cleanup failed", error); }
+    catch (error) { console.warn("Notch Island AI cleanup failed", error); }
   }
 
   function close() {

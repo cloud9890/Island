@@ -1214,14 +1214,15 @@ fn foreground_app_info() -> (bool, Option<String>, Option<i32>, bool) {
     }
 }
 
-fn exe_matches_list(list: &[String], exe: &str) -> bool {
+pub(crate) fn exe_matches_list(list: &[String], exe: &str) -> bool {
     let exe_l = exe.trim().to_ascii_lowercase();
     if exe_l.is_empty() {
         return false;
     }
     let exe_stem = exe_l.strip_suffix(".exe").unwrap_or(&exe_l);
     list.iter().any(|raw| {
-        let cand = raw.trim().to_ascii_lowercase();
+        let cand = raw.trim().trim_matches('"').rsplit(['/', '\\'])
+            .next().unwrap_or_default().to_ascii_lowercase();
         if cand.is_empty() {
             return false;
         }
@@ -1582,31 +1583,23 @@ pub fn spawn_background_monitors(app: AppHandle) {
                         let suppressed = state.clip_suppress_seq.swap(0, Ordering::SeqCst);
                         if suppressed == 0 || suppressed != cur_seq as u64 {
                             let (_, fg_exe, _, _) = foreground_app_info();
-                            if let Ok(mut cb) = arboard::Clipboard::new() {
-                                if let Ok(txt) = cb.get_text() {
-                                    if let Some(item) = state.add_clip_text(&txt, fg_exe.as_deref()) {
+                            let excluded = fg_exe.as_deref().is_some_and(|exe| {
+                                exe_matches_list(&state.settings.lock().clip_excluded_apps, exe)
+                            });
+                            if !excluded {
+                                if let Ok(mut cb) = arboard::Clipboard::new() {
+                                    let item = if let Ok(txt) = cb.get_text() {
+                                        state.add_clip_text(&txt, fg_exe.as_deref())
+                                    } else if let Ok(img) = cb.get_image() {
+                                        encode_clip_image_png(&state, img, fg_exe.as_deref())
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(item) = item {
                                         let _ = app_med.emit(
                                             "clipboard:new",
                                             json!({ "clip": item, "own": false, "again": false }),
                                         );
-                                    }
-                                } else if let Ok(img) = cb.get_image() {
-                                    let excluded = fg_exe
-                                        .as_deref()
-                                        .map(|ex| {
-                                            let s = state.settings.lock();
-                                            exe_matches_list(&s.clip_excluded_apps, ex)
-                                        })
-                                        .unwrap_or(false);
-                                    if !excluded {
-                                        if let Some(item) =
-                                            encode_clip_image_png(&state, img, fg_exe.as_deref())
-                                        {
-                                            let _ = app_med.emit(
-                                                "clipboard:new",
-                                                json!({ "clip": item, "own": false, "again": false }),
-                                            );
-                                        }
                                     }
                                 }
                             }

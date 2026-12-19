@@ -30,6 +30,11 @@ struct PollCache {
     art_reads: usize,
     next_art_read: Option<Instant>,
     last_duration: u64,
+    last_position: u64,
+    last_rate: f64,
+    last_seekable: bool,
+    last_sources: usize,
+    last_pinned: bool,
     last_album: String,
     last_playing: Option<bool>,
     last_emit_ms: u64,
@@ -45,6 +50,9 @@ static ACTIVE_APP_ID: Mutex<Option<String>> = Mutex::new(None);
 // different tab, even when the source picker still says Chrome.
 type Session = GlobalSystemMediaTransportControlsSession;
 static DISPLAYED_SESSION: Mutex<Option<(String, Session)>> = Mutex::new(None);
+// A browser can expose several tabs with the same application ID. Persist
+// only the app preference, and remember the tab for this process.
+static PINNED_SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
 fn send_media_vk(vk: VIRTUAL_KEY) -> bool {
     unsafe {
@@ -154,8 +162,9 @@ fn select_session(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
     picked: Option<&str>,
     ignored: &[String],
-) -> Option<GlobalSystemMediaTransportControlsSession> {
+) -> Option<(Session, usize)> {
     let current = mgr.GetCurrentSession().ok();
+    let pinned = PINNED_SESSION.lock().clone();
     let mut sources = Vec::new();
     for session in mgr.GetSessions().ok()? {
         let Ok(id) = session.SourceAppUserModelId() else { continue };
@@ -167,11 +176,25 @@ fn select_session(
             == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
         let preferred = picked.is_some_and(|p| !p.is_empty() && id.eq_ignore_ascii_case(p));
         let active = current.as_ref() == Some(&session);
-        sources.push(((preferred, playing, active), session));
+        let exact = preferred && pinned.as_ref() == Some(&session);
+        sources.push(((exact, preferred, playing, active), session));
     }
     // Prefer a playing tab over an idle browser session. Keep enumeration
     // order stable for ties and honor a manually selected source first.
-    sources.into_iter().rev().max_by_key(|(rank, _)| *rank).map(|(_, s)| s)
+    let count = sources.len();
+    if let Some(pinned) = pinned {
+        // Some browsers return different wrappers each time GetSessions is
+        // called. Keep the original live tab while its app has multiple tabs.
+        if !sources.iter().any(|((exact, ..), _)| *exact)
+            && sources.iter().filter(|((_, preferred, ..), _)| *preferred).count() > 1
+            && pinned.SourceAppUserModelId().is_ok_and(|id| picked.is_some_and(|wanted| id == wanted))
+            && pinned.GetPlaybackInfo().and_then(|info| info.PlaybackStatus())
+                .is_ok_and(|status| status != GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed)
+        {
+            return Some((pinned, count));
+        }
+    }
+    sources.into_iter().rev().max_by_key(|(rank, _)| *rank).map(|(_, s)| (s, count))
 }
 
 // Reject Chrome's circular fallback icon only when both the blue center
@@ -266,6 +289,8 @@ fn read_session_json(
         return None;
     }
 
+    let rate = pb.PlaybackRate().and_then(|value| value.Value()).ok()
+        .filter(|rate| rate.is_finite() && *rate > 0.0).unwrap_or(1.0);
     let seekable = pb
         .Controls()
         .ok()
@@ -308,7 +333,9 @@ fn read_session_json(
         "title": if title.is_empty() { artist.clone() } else { title },
         "artist": artist,
         "album": album,
-        "app": friendly_app_name(&app_id, renames),
+        "app": app_id,
+        "appName": friendly_app_name(&app_id, renames),
+        "playbackRate": rate,
         "appId": app_id,
         "playing": playing,
         "positionMs": pos_ms,
@@ -388,13 +415,15 @@ fn poll_media(app: &AppHandle, cache: &mut PollCache, refresh: bool) {
     let retry_art = cache.next_art_read.is_some_and(|due| Instant::now() >= due);
     let snap = get_gsmtc_manager()
         .and_then(|mgr| select_session(&mgr, picked.as_deref(), &ignored))
-        .and_then(|session| {
-            let (media, cover) = read_session_json(&session, &renames, &cache.last_key, retry_art)?;
-            Some((session, media, cover))
+        .and_then(|(session, count)| {
+            let (mut media, cover) = read_session_json(&session, &renames, &cache.last_key, retry_art)?;
+            media["sources"] = json!(count);
+            media["pinned"] = json!(picked.as_deref().is_some_and(|id| !id.is_empty()));
+            Some((session, media, cover, count))
         });
 
     match snap {
-        Some((session, media, cover)) => {
+        Some((session, mut media, cover, count)) => {
             cache.missing_since = None;
             let key = media.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let playing = media.get("playing").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -411,12 +440,24 @@ fn poll_media(app: &AppHandle, cache: &mut PollCache, refresh: bool) {
 
             let album = media["album"].as_str().unwrap_or_default();
             let duration = media["durationMs"].as_u64().unwrap_or_default();
+            let position = media["positionMs"].as_u64().unwrap_or_default();
+            let rate = media["playbackRate"].as_f64().unwrap_or(1.0);
+            let seekable = media["seekable"] == true;
+            let pinned = media["pinned"] == true;
             let publish = refresh || key_changed || play_changed || time_due
+                || cache.last_sources != count || cache.last_pinned != pinned
+                || cache.last_rate != rate || cache.last_seekable != seekable
+                || (!playing && cache.last_position != position)
                 || cache.last_album != album || cache.last_duration != duration;
             if publish {
                 cache.last_key.clone_from(&key);
                 cache.last_playing = Some(playing);
                 cache.last_emit_ms = now_ms;
+                cache.last_sources = count;
+                cache.last_pinned = pinned;
+                cache.last_position = position;
+                cache.last_rate = rate;
+                cache.last_seekable = seekable;
                 cache.last_duration = duration;
                 cache.last_album = album.to_owned();
             }
@@ -451,6 +492,12 @@ fn poll_media(app: &AppHandle, cache: &mut PollCache, refresh: bool) {
                     cache.art_reads += 1;
                     cache.next_art_read = delay.map(|ms| Instant::now() + Duration::from_millis(ms));
                 }
+            }
+            // Send a ready thumbnail with the first frame of a new track.
+            // Subsequent timeline updates never repeat the image payload.
+            if key_changed && changed_art {
+                media["initialCover"] = json!(cover);
+                changed_art = false;
             }
             if publish {
                 let _ = app.emit_to("island", "media:update", media);
@@ -551,18 +598,35 @@ fn transport(action: &str, key: Option<&str>, playing: Option<bool>) -> bool {
     if request.ok().and_then(|op| op.join().ok()) == Some(true) {
         return true;
     }
-    // Never send a global media key to an unrelated foreground player.
-    let Some(shown) = displayed_session(key) else { return false };
-    if !is_current_player(&manager, &shown) || !is_current_player(&manager, &session) {
-        return false;
-    }
     if action == "play" || action == "pause" {
-        let status = session.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok());
-        if status.is_some_and(|s| (s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) == (action == "play")) {
+        // Some providers only implement the session-specific toggle. Never
+        // toggle blindly if the first command already changed playback.
+        let target_reached = || {
+            let status = session.GetPlaybackInfo().ok()?.PlaybackStatus().ok()?;
+            Some((status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                == (action == "play"))
+        };
+        match target_reached() {
+            Some(true) => return true,
+            None => return false,
+            Some(false) => {}
+        }
+        if displayed_session(key).is_none() {
+            return false;
+        }
+        if session.TryTogglePlayPauseAsync().ok().and_then(|op| op.join().ok()) == Some(true) {
             return true;
         }
+        match target_reached() {
+            Some(true) => return true,
+            None => return false,
+            Some(false) => {}
+        }
     }
-    send_media_vk(vk)
+    // Never send a global media key to an unrelated foreground player.
+    let Some(shown) = displayed_session(key) else { return false };
+    is_current_player(&manager, &shown) && is_current_player(&manager, &session)
+        && send_media_vk(vk)
 }
 
 #[tauri::command]
@@ -587,8 +651,37 @@ pub async fn media_pick(
     app: AppHandle,
     state: State<'_, AppState>,
     id: Option<String>,
+    title: Option<String>,
 ) -> Result<bool, String> {
-    state.kv_set("media_picked_source", &id.unwrap_or_default())?;
+    let id = id.unwrap_or_default();
+    let selected = if !id.is_empty() && title.is_some() {
+        let wanted = id.clone();
+        let pick = tokio::task::spawn_blocking(move || -> Option<Session> {
+            let manager = get_gsmtc_manager()?;
+            let mut candidates = Vec::new();
+            for session in manager.GetSessions().ok()? {
+                if session.SourceAppUserModelId().is_ok_and(|id| id == wanted) {
+                    candidates.push(session);
+                }
+            }
+            if candidates.len() == 1 {
+                return candidates.pop();
+            }
+            let mut matches = candidates.into_iter().filter(|session| {
+                session.TryGetMediaPropertiesAsync().ok()
+                    .and_then(|request| request.join().ok())
+                    .and_then(|props| props.Title().ok())
+                    .map(|track| track.to_string()) == title
+            });
+            let selected = matches.next()?;
+            matches.next().is_none().then_some(selected)
+        }).await.map_err(|err| err.to_string())?;
+        Some(pick.ok_or("Player changed or multiple tabs have this title. Choose the player again.")?)
+    } else {
+        None
+    };
+    state.kv_set("media_picked_source", &id)?;
+    *PINNED_SESSION.lock() = selected;
     refresh_media(app);
     Ok(true)
 }
@@ -635,6 +728,8 @@ pub async fn media_sources(state: State<'_, AppState>) -> Result<Value, String> 
         .kv_get("media_renames")
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    let picked = state.kv_get("media_picked_source").unwrap_or_default();
+    let visible = state.media_state.lock().0.clone();
     let list = tokio::task::spawn_blocking(move || {
         let Some(mgr) = get_gsmtc_manager() else {
             return vec![];
@@ -642,6 +737,7 @@ pub async fn media_sources(state: State<'_, AppState>) -> Result<Value, String> 
         let Ok(sessions) = mgr.GetSessions() else {
             return vec![];
         };
+        let displayed = displayed_session(None);
         let mut out = Vec::new();
         for s in sessions {
             let aid = s
@@ -660,14 +756,28 @@ pub async fn media_sources(state: State<'_, AppState>) -> Result<Value, String> 
                 .ok()
                 .and_then(|pb| pb.PlaybackStatus().ok())
                 == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-            let shown = !ignored_source(&ignored, &aid);
+            let shown = displayed.as_ref() == Some(&s);
             out.push(json!({
                 "id": aid,
                 "name": friendly_app_name(&aid, &renames),
                 "title": title,
                 "playing": playing,
-                "shown": shown
+                "shown": shown,
+                "ignored": ignored_source(&ignored, &aid),
+                "picked": !picked.is_empty() && picked.eq_ignore_ascii_case(&aid)
             }));
+        }
+        // Providers can return fresh WinRT wrappers on enumeration. Only
+        // fall back to the visible metadata if it identifies a single row.
+        if let Some(visible) = visible.filter(|_| !out.iter().any(|row| row["shown"] == true)) {
+            let mut rows = out.iter_mut().filter(|row| {
+                row["id"] == visible["appId"] && row["title"] == visible["title"]
+            });
+            if let Some(row) = rows.next() {
+                if rows.next().is_none() {
+                    row["shown"] = json!(true);
+                }
+            }
         }
         out
     })

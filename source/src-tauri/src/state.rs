@@ -1,7 +1,7 @@
 //! Shared application state, Settings persistence, and SQLite storage (`island.db`).
 
 use parking_lot::Mutex;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -109,6 +109,8 @@ pub struct Settings {
     pub record_format: String,
     pub recording_fps: u32,
     pub recording_sound: String,
+    pub recording_system_level: u32,
+    pub recording_mic_level: u32,
     pub recording_quality: String,
     pub clip_limit: usize,
     pub clip_excluded_apps: Vec<String>,
@@ -262,6 +264,8 @@ impl Default for Settings {
             record_format: "mp4".into(),
             recording_fps: 30,
             recording_sound: "none".into(),
+            recording_system_level: 100,
+            recording_mic_level: 100,
             recording_quality: "high".into(),
             clip_limit: 50,
             clip_excluded_apps: vec![],
@@ -514,14 +518,13 @@ pub struct AppState {
     pub dictate_active: AtomicBool,
     pub dictate_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub recording_active: AtomicBool,
-    pub recording_stop: Mutex<Option<std::sync::mpsc::Sender<std::time::Instant>>>,
+    pub recording_control: Mutex<Option<crate::recorder::RecordingControl>>,
     pub phone_running: AtomicBool,
     pub phone_stop_flag: Mutex<Option<Arc<AtomicBool>>>,
     pub phone_port: Mutex<Option<u16>>,
     pub phone_token: Mutex<String>,
     pub phone_files: Mutex<Vec<Value>>,
-    pub phone_device: Mutex<Option<String>>,
-    pub phone_last_seen: Mutex<Option<std::time::Instant>>,
+    pub phone_devices: Mutex<crate::phone::Devices>,
     pub phone_problem: Mutex<Option<String>>,
     pub weather_cache: Mutex<Option<Value>>,
     pub media_state: Mutex<(Option<Value>, Option<String>)>,
@@ -657,6 +660,8 @@ impl AppState {
                 pinned INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS clipboard_recency
+                ON clipboard(pinned DESC, created_at DESC, id DESC);
             CREATE TABLE IF NOT EXISTS kv (
                 k TEXT PRIMARY KEY,
                 v TEXT NOT NULL
@@ -713,14 +718,13 @@ impl AppState {
             dictate_active: AtomicBool::new(false),
             dictate_cancel: Mutex::new(None),
             recording_active: AtomicBool::new(false),
-            recording_stop: Mutex::new(None),
+            recording_control: Mutex::new(None),
             phone_running: AtomicBool::new(false),
             phone_stop_flag: Mutex::new(None),
             phone_port: Mutex::new(None),
             phone_token: Mutex::new(Self::gen_token()),
             phone_files: Mutex::new(vec![]),
-            phone_device: Mutex::new(None),
-            phone_last_seen: Mutex::new(None),
+            phone_devices: Mutex::new(crate::phone::Devices::default()),
             phone_problem: Mutex::new(None),
             weather_cache: Mutex::new(None),
             media_state: Mutex::new((None, None)),
@@ -894,7 +898,7 @@ impl AppState {
 
     pub fn save_settings(&self, s: &Settings) -> Result<(), String> {
         if !self.settings_writable {
-            return Err("Settings are read-only until Windows credential migration succeeds. Check profile and folder permissions and restart Island.".into());
+            return Err("Settings are read-only until Windows credential migration succeeds. Check profile and folder permissions and restart Notch Island.".into());
         }
         let p = self.data_dir.join("settings.json");
         let bak = self.data_dir.join(".island-backup-settings.json");
@@ -960,44 +964,43 @@ impl AppState {
         if text.is_empty() {
             return None;
         }
-        let (limit, excluded) = {
-            let s = self.settings.lock();
-            (s.clip_limit.max(10), s.clip_excluded_apps.clone())
-        };
-        if let Some(src) = app {
-            let low = src.to_ascii_lowercase();
-            if excluded.iter().any(|e| {
-                let t = e.trim().to_ascii_lowercase();
-                !t.is_empty() && (low == t || low.ends_with(&format!("\\{}", t)))
-            }) {
+        let limit = {
+            let settings = self.settings.lock();
+            if app.is_some_and(|exe| crate::win::exe_matches_list(&settings.clip_excluded_apps, exe)) {
                 return None;
             }
-        }
+            settings.clip_limit.max(10)
+        };
         let db = self.db.lock();
-        // Deduplicate identical latest item
-        let latest: Option<String> = db
-            .query_row(
-                "SELECT text FROM clipboard WHERE kind = 'text' ORDER BY id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .ok()
-            .flatten();
-        if latest.as_deref() == Some(text) {
+        // Reuse the original row and pin when text reappears, even after an
+        // image or other clips. Preserve exact whitespace and letter case.
+        let existing = db.query_row(
+            "SELECT id, pinned, id = (SELECT id FROM clipboard ORDER BY created_at DESC, id DESC LIMIT 1)
+             FROM clipboard WHERE kind = 'text' AND text = ?1
+             ORDER BY pinned DESC, created_at DESC, id DESC LIMIT 1",
+            [text],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)),
+        ).optional().ok()?;
+        if matches!(existing, Some((_, _, true))) {
             return None;
         }
         let preview: String = text.chars().take(160).collect();
         let len_chars = text.chars().count();
         let now = Self::now_ms();
-        let _ = db.execute(
-            "INSERT INTO clipboard (kind, text, image_path, preview, thumb, width, height, app, pinned, created_at) VALUES ('text', ?1, NULL, ?2, NULL, NULL, NULL, ?3, 0, ?4)",
-            params![text, preview, app, now],
-        );
-        let id = db.last_insert_rowid();
-        let _ = db.execute(
-            "DELETE FROM clipboard WHERE pinned = 0 AND id NOT IN (SELECT id FROM clipboard WHERE pinned = 0 ORDER BY id DESC LIMIT ?1)",
-            params![limit as i64],
-        );
+        let (id, pinned) = if let Some((id, pinned, _)) = existing {
+            db.execute("UPDATE clipboard SET created_at = ?1, app = ?2 WHERE id = ?3",
+                params![now, app, id]).ok()?;
+            (id, pinned)
+        } else {
+            db.execute(
+                "INSERT INTO clipboard (kind, text, preview, app, pinned, created_at)
+                 VALUES ('text', ?1, ?2, ?3, 0, ?4)",
+                params![text, preview, app, now],
+            ).ok()?;
+            let id = db.last_insert_rowid();
+            Self::trim_clip_history(&db, limit);
+            (id, false)
+        };
         let src = app.map(|s| s.to_string());
         Some(ClipItem {
             id,
@@ -1012,9 +1015,17 @@ impl AppState {
             length: len_chars,
             source: src.clone(),
             app: src,
-            pinned: false,
+            pinned,
             created_at: now,
         })
+    }
+
+    fn trim_clip_history(db: &Connection, limit: usize) {
+        let _ = db.execute(
+            "DELETE FROM clipboard WHERE pinned = 0 AND id NOT IN
+             (SELECT id FROM clipboard WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT ?1)",
+            params![limit as i64],
+        );
     }
 
     pub fn add_clip_image(
@@ -1028,7 +1039,13 @@ impl AppState {
         if path.trim().is_empty() {
             return None;
         }
-        let limit = self.settings.lock().clip_limit.max(10);
+        let limit = {
+            let settings = self.settings.lock();
+            if app.is_some_and(|exe| crate::win::exe_matches_list(&settings.clip_excluded_apps, exe)) {
+                return None;
+            }
+            settings.clip_limit.max(10)
+        };
         let db = self.db.lock();
         let latest: Option<String> = db
             .query_row(
@@ -1043,15 +1060,12 @@ impl AppState {
         }
         let preview = format!("Image {}x{}", width, height);
         let now = Self::now_ms();
-        let _ = db.execute(
+        db.execute(
             "INSERT INTO clipboard (kind, text, image_path, preview, thumb, width, height, app, pinned, created_at) VALUES ('image', NULL, ?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
             params![path, preview, thumb, width as i64, height as i64, app, now],
-        );
+        ).ok()?;
         let id = db.last_insert_rowid();
-        let _ = db.execute(
-            "DELETE FROM clipboard WHERE pinned = 0 AND id NOT IN (SELECT id FROM clipboard WHERE pinned = 0 ORDER BY id DESC LIMIT ?1)",
-            params![limit as i64],
-        );
+        Self::trim_clip_history(&db, limit);
         let src = app.map(|s| s.to_string());
         Some(ClipItem {
             id,
@@ -1071,11 +1085,11 @@ impl AppState {
         })
     }
 
-    pub fn list_clips(&self, query: Option<&str>) -> Vec<ClipItem> {
+    pub fn list_clips(&self, query: Option<&str>, limit: usize) -> Vec<ClipItem> {
         let db = self.db.lock();
         let q = query.unwrap_or("").trim().to_lowercase();
         let mut stmt = match db.prepare(
-            "SELECT id, kind, text, image_path, preview, thumb, width, height, app, pinned, created_at FROM clipboard ORDER BY pinned DESC, id DESC LIMIT 200",
+            "SELECT id, kind, text, image_path, preview, thumb, width, height, app, pinned, created_at FROM clipboard ORDER BY pinned DESC, created_at DESC, id DESC",
         ) {
             Ok(s) => s,
             Err(_) => return vec![],
@@ -1107,15 +1121,15 @@ impl AppState {
         let mut out = vec![];
         if let Some(iter) = rows {
             for item in iter.flatten() {
+                // Apply the result limit after matching the full history.
                 if q.is_empty()
-                    || item.preview.to_lowercase().contains(&q)
-                    || item
-                        .text
-                        .as_deref()
-                        .map(|t| t.to_lowercase().contains(&q))
-                        .unwrap_or(false)
+                    || item.app.as_deref().is_some_and(|source| source.to_lowercase().contains(&q))
+                    || item.text.as_deref().unwrap_or(&item.preview).to_lowercase().contains(&q)
                 {
                     out.push(item);
+                    if out.len() >= limit {
+                        break;
+                    }
                 }
             }
         }
@@ -1259,6 +1273,7 @@ impl AppState {
             "privacy": privacy,
             "vpn": vpn,
             "update": Value::Null,
+            "recording": self.recording_control.lock().as_ref().and_then(|control| control.snapshot.clone()),
             "panelParked": crate::settings_window::blocks_panel(),
             "fullscreen": self.fullscreen_active.load(std::sync::atomic::Ordering::SeqCst),
             "version": env!("CARGO_PKG_VERSION"),

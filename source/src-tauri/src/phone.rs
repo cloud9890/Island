@@ -4,14 +4,18 @@
 use crate::state::AppState;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::io::Write;
+#[path = "phone_devices.rs"]
+mod devices;
+#[path = "phone_transfer.rs"]
+mod transfer;
+pub use devices::Devices;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use url::Url;
 use windows::core::PCWSTR;
@@ -31,17 +35,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
-    if ip.is_loopback() || ip.is_unspecified() || (o[0] == 169 && o[1] == 254) {
-        return false;
-    }
-    true
+    !(ip.is_loopback() || ip.is_unspecified() || (o[0] == 169 && o[1] == 254))
 }
 
 fn is_rfc1918(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
-    o[0] == 192 && o[1] == 168
-        || o[0] == 10
-        || (o[0] == 172 && (16..=31).contains(&o[1]))
+    o[0] == 192 && o[1] == 168 || o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1]))
 }
 
 pub fn detect_lan_ip() -> Option<String> {
@@ -108,7 +107,10 @@ pub fn detect_lan_ip() -> Option<String> {
                     while !ua.is_null() {
                         let addr = &*ua;
                         let sa = addr.Address.lpSockaddr;
-                        if addr.DadState == IpDadStatePreferred && !sa.is_null() && (*sa).sa_family == AF_INET {
+                        if addr.DadState == IpDadStatePreferred
+                            && !sa.is_null()
+                            && (*sa).sa_family == AF_INET
+                        {
                             let sin = &*(sa as *const SOCKADDR_IN);
                             let raw_ip = u32::from_be(sin.sin_addr.S_un.S_addr);
                             let ip = Ipv4Addr::from(raw_ip);
@@ -203,7 +205,13 @@ fn firewall_needs_permission() -> bool {
         return false;
     }
     let rule_out = Command::new("netsh")
-        .args(["advfirewall", "firewall", "show", "rule", "name=Island Phone Drop"])
+        .args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            "name=Island Phone Drop",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
     if let Ok(ro) = rule_out {
@@ -220,20 +228,16 @@ fn build_state_payload(state: &AppState) -> Value {
     let port = *state.phone_port.lock();
     let token = state.phone_token.lock().clone();
     let lan_ip = detect_lan_ip();
-    let url = match (lan_ip.as_ref(), port) {
-        (Some(ip), Some(p)) if running => Some(format!("http://{}:{}/?t={}", ip, p, token)),
-        _ => None,
+    let (device, connected, access, host) = {
+        let devices = state.phone_devices.lock();
+        let (name, online, info) = devices.summary();
+        (name, online, info, devices.host.clone())
     };
+    let url = (running && port.is_some() && !host.is_empty())
+        .then(|| format!("https://{host}/?t={token}"));
     let offered = state.phone_files.lock().clone();
-    let device = state.phone_device.lock().clone();
-    let connected = state
-        .phone_last_seen
-        .lock()
-        .map(|t| t.elapsed() < CONNECT_TIMEOUT)
-        .unwrap_or(false)
-        && device.is_some();
     let mut problem = state.phone_problem.lock().clone();
-    if running && lan_ip.is_none() {
+    if running && !lan_ip.is_some_and(|ip| host.starts_with(&format!("{ip}:"))) {
         problem = Some("nonet".into());
     }
     let (network, public) = detect_network_and_public();
@@ -245,6 +249,7 @@ fn build_state_payload(state: &AppState) -> Value {
         "public": public,
         "problem": problem,
         "device": device,
+        "access": access,
         "connected": connected,
         "offered": offered
     })
@@ -257,23 +262,23 @@ pub fn tick_phone_heartbeat(app: &AppHandle) {
     if !state.phone_running.load(Ordering::SeqCst) {
         return;
     }
-    let has_device = state.phone_device.lock().is_some();
-    if !has_device {
-        return;
+    let changed = state.phone_devices.lock().tick();
+    if changed {
+        let _ = app.emit("phone:state", build_state_payload(&state));
     }
-    let expired = state
-        .phone_last_seen
-        .lock()
-        .map(|t| t.elapsed() >= CONNECT_TIMEOUT)
-        .unwrap_or(false);
-    if expired {
-        let mut last = state.phone_last_seen.lock();
-        if last.is_some() {
-            *last = None;
-            drop(last);
-            let _ = app.emit("phone:state", build_state_payload(&state));
-        }
-    }
+}
+
+#[tauri::command]
+pub async fn phone_access(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    action: String,
+) -> Result<Value, String> {
+    let outcome = state.phone_devices.lock().decide(&state, &id, &action);
+    let payload = build_state_payload(&state);
+    let _ = app.emit("phone:state", payload.clone());
+    outcome.map(|_| payload)
 }
 
 fn parse_device_from_ua(ua: &str) -> String {
@@ -324,7 +329,24 @@ fn sanitize_filename(raw: &str) -> String {
             }
         })
         .collect();
-    let trimmed = cleaned.trim_matches('.').trim();
+    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "AUX" | "NUL" | "PRN" | "CONIN$" | "CONOUT$"
+    ) || (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && matches!(
+            &stem[3..],
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+    {
+        return format!("_{trimmed}");
+    }
     if trimmed.is_empty() {
         format!("phone_{}.bin", AppState::now_ms())
     } else {
@@ -355,227 +377,16 @@ fn unique_dest_path(dir: &Path, filename: &str) -> PathBuf {
     dir.join(format!("{}_{}{}", stem, AppState::now_ms(), ext))
 }
 
-fn mark_phone_seen(app: &AppHandle, ua: &str) {
-    let Some(st) = app.try_state::<AppState>() else {
-        return;
-    };
-    let parsed_dev = parse_device_from_ua(ua);
-    let changed = {
-        let mut dev = st.phone_device.lock();
-        let prev_seen = st.phone_last_seen.lock().is_some();
-        *st.phone_last_seen.lock() = Some(Instant::now());
-        if dev.is_none() {
-            *dev = Some(parsed_dev);
-            true
-        } else {
-            !prev_seen
-        }
-    };
-    if changed {
-        let _ = app.emit("phone:state", build_state_payload(&st));
-    }
-}
-
 pub fn render_phone_page(token: &str, pc_name: &str) -> String {
-    let html = r#"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Island · Phone Drop</title>
-<style>
-  :root{--bg:#0b0c10;--card:#14161f;--tile:#1b1e29;--line:rgba(255,255,255,.08);--ink:#f5f7ff;--ink2:rgba(245,247,255,.68);--ink3:rgba(245,247,255,.42);--acc:#8ea2ff;--ok:#34d399;--err:#f87171}
-  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% -10%,rgba(142,162,255,.16),transparent 52%),var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;padding:18px 16px 40px}
-  .wrap{max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
-  .hdr{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#050608;border:1px solid rgba(142,162,255,.22);border-radius:999px;box-shadow:0 12px 30px rgba(0,0,0,.45)}
-  .orb{width:12px;height:12px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
-  .hdr-title{font-size:14px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .pill{font-size:11px;font-weight:600;color:var(--ok);background:rgba(52,211,153,.14);padding:3px 9px;border-radius:999px}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:16px;display:flex;flex-direction:column;gap:12px}
-  .card-title{font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:space-between}
-  .sub{font-size:12px;color:var(--ink3);line-height:1.4}
-  .drop-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:22px 14px;border-radius:16px;border:1.5px dashed rgba(142,162,255,.35);background:rgba(142,162,255,.06);color:var(--ink);cursor:pointer;text-align:center}
-  .drop-btn:active{transform:scale(.98);background:rgba(142,162,255,.12)}
-  .drop-btn strong{font-size:14px;color:var(--acc)}
-  .drop-btn span{font-size:12px;color:var(--ink2)}
-  input[type=file]{display:none}
-  .prog-wrap{display:none;flex-direction:column;gap:6px}
-  .prog-wrap.show{display:flex}
-  .bar{height:6px;background:rgba(255,255,255,.08);border-radius:999px;overflow:hidden}
-  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),#38bdf8);transition:width .12s linear}
-  textarea{width:100%;min-height:76px;background:var(--tile);border:1px solid var(--line);border-radius:14px;padding:11px 12px;color:var(--ink);font:inherit;font-size:14px;resize:vertical;outline:none}
-  textarea:focus{border-color:rgba(142,162,255,.55)}
-  .btn{border:0;border-radius:12px;background:var(--acc);color:#080a10;font:inherit;font-size:13.5px;font-weight:600;padding:11px 14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none}
-  .btn:active{transform:scale(.98)}
-  .btn:disabled{opacity:.45}
-  .file-row{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--tile);border-radius:14px}
-  .file-meta{flex:1;min-width:0}
-  .file-name{font-size:13.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .file-size{font-size:11.5px;color:var(--ink3);margin-top:2px}
-  .dl-btn{background:rgba(142,162,255,.16);color:#c7d2fe;padding:7px 12px;border-radius:10px;font-size:12.5px;font-weight:600;text-decoration:none;white-space:nowrap}
-  .dl-btn.taken{background:rgba(52,211,153,.14);color:var(--ok)}
-  .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%) translateY(20px);opacity:0;background:#1e2230;border:1px solid rgba(255,255,255,.14);color:var(--ink);padding:9px 14px;border-radius:999px;font-size:12.5px;font-weight:500;pointer-events:none;transition:all .2s ease;box-shadow:0 10px 25px rgba(0,0,0,.5)}
-  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="hdr">
-    <span class="orb"></span>
-    <span class="hdr-title">Island · __PC_NAME__</span>
-    <span class="pill" id="connPill">Connected</span>
-  </div>
-
-  <div class="card">
-    <div class="card-title"><span>Send files to PC</span><span class="sub" id="sentCount"></span></div>
-    <label class="drop-btn" for="picker">
-      <strong>Tap to choose photos or files</strong>
-      <span>Multi-select supported · lands on the Island Shelf</span>
-    </label>
-    <input id="picker" type="file" multiple>
-    <div class="prog-wrap" id="progWrap">
-      <div class="sub" id="progText">Uploading...</div>
-      <div class="bar"><i id="progBar"></i></div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-title"><span>Send text or link</span></div>
-    <textarea id="txtInput" placeholder="Paste a URL or type a note to copy straight to PC clipboard..."></textarea>
-    <button class="btn" id="sendTxtBtn">Send & Copy to PC</button>
-  </div>
-
-  <div class="card">
-    <div class="card-title"><span>From PC</span><span class="sub" id="offerSub">Waiting for files</span></div>
-    <div id="offerList" style="display:flex;flex-direction:column;gap:8px">
-      <div class="sub">Files dropped on “To the phone” appear here automatically.</div>
-    </div>
-  </div>
-</div>
-<div class="toast" id="toast"></div>
-<script>
-const TOKEN = __TOKEN_JSON__;
-const $ = id => document.getElementById(id);
-let sentTotal = 0;
-
-function fmtSize(b){
-  if(b < 1024) return b + " B";
-  if(b < 1048576) return (b/1024).toFixed(1) + " KB";
-  if(b < 1073741824) return (b/1048576).toFixed(1) + " MB";
-  return (b/1073741824).toFixed(2) + " GB";
-}
-function toast(m){
-  const t = $("toast");
-  t.textContent = m;
-  t.classList.add("show");
-  clearTimeout(window.__tt);
-  window.__tt = setTimeout(()=>t.classList.remove("show"), 2600);
-}
-
-$("picker").addEventListener("change", async (e)=>{
-  const files = Array.from(e.target.files || []);
-  if(!files.length) return;
-  $("progWrap").classList.add("show");
-  for(let i=0;i<files.length;i++){
-    const f = files[i];
-    if(f.size > 256 * 1024 * 1024){ toast("Files must be 256 MiB or smaller: " + f.name); continue; }
-    await new Promise((res)=>{
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/upload?t=" + encodeURIComponent(TOKEN) + "&name=" + encodeURIComponent(f.name || "file"));
-      xhr.upload.onprogress = (ev)=>{
-        if(ev.lengthComputable){
-          const pct = Math.round((ev.loaded/ev.total)*100);
-          $("progText").textContent = "Uploading (" + (i+1) + "/" + files.length + "): " + f.name + " · " + pct + "%";
-          $("progBar").style.width = pct + "%";
-        }
-      };
-      xhr.onload = ()=>{
-        if(xhr.status >= 200 && xhr.status < 300){
-          sentTotal++;
-          $("sentCount").textContent = sentTotal + " sent";
-          toast("Sent " + f.name);
-        } else {
-          toast(xhr.status === 413 ? "File exceeds the 256 MiB limit" : "Upload failed: " + xhr.status);
-        }
-        res();
-      };
-      xhr.onerror = ()=>{ toast("Network error"); res(); };
-      xhr.timeout = 600000;
-      xhr.ontimeout = ()=>{ toast("Upload timed out"); res(); };
-      xhr.send(f);
-    });
-  }
-  e.target.value = "";
-  setTimeout(()=>{ $("progWrap").classList.remove("show"); $("progBar").style.width = "0"; }, 800);
-});
-
-$("sendTxtBtn").addEventListener("click", async ()=>{
-  const val = $("txtInput").value.trim();
-  if(!val) return;
-  if(new TextEncoder().encode(val).length > 65536){ toast("Text must be 64 KiB or smaller"); return; }
-  $("sendTxtBtn").disabled = true;
-  try{
-    const r = await fetch("/text?t=" + encodeURIComponent(TOKEN), {
-      method: "POST",
-      headers: {"Content-Type": "text/plain; charset=utf-8"},
-      body: val
-    });
-    if(r.ok){ $("txtInput").value = ""; toast("Copied to PC clipboard!"); }
-    else toast("Failed: " + r.status);
-  }catch{ toast("Connection lost"); }
-  finally{ $("sendTxtBtn").disabled = false; }
-});
-
-async function poll(){
-  try{
-    const r = await fetch("/state?t=" + encodeURIComponent(TOKEN));
-    if(!r.ok) return;
-    const data = await r.json();
-    $("connPill").textContent = "Connected";
-    $("connPill").style.color = "var(--ok)";
-    const list = data.offered || [];
-    $("offerSub").textContent = list.length ? (list.length + (list.length===1?" file":" files")) : "No files yet";
-    const box = $("offerList");
-    if(!list.length){
-      box.innerHTML = '<div class="sub">Files dropped onto “To the phone” on your PC will appear here immediately.</div>';
-      return;
-    }
-    box.innerHTML = "";
-    for(const it of list){
-      const row = document.createElement("div");
-      row.className = "file-row";
-      const meta = document.createElement("div");
-      meta.className = "file-meta";
-      const nm = document.createElement("div");
-      nm.className = "file-name";
-      nm.textContent = it.name;
-      const sz = document.createElement("div");
-      sz.className = "file-size";
-      sz.textContent = fmtSize(it.size || 0) + (it.taken ? " · Downloaded" : "");
-      meta.appendChild(nm);
-      meta.appendChild(sz);
-      const a = document.createElement("a");
-      a.className = "dl-btn" + (it.taken ? " taken" : "");
-      a.href = "/dl/" + encodeURIComponent(it.id) + "?t=" + encodeURIComponent(TOKEN);
-      a.textContent = it.taken ? "Again" : "Download";
-      row.appendChild(meta);
-      row.appendChild(a);
-      box.appendChild(row);
-    }
-  }catch{
-    $("connPill").textContent = "Reconnecting";
-    $("connPill").style.color = "var(--err)";
-  }
-}
-poll();
-setInterval(poll, 1600);
-</script>
-</body>
-</html>"#;
+    let html = include_str!("phone_page.html");
     let tok_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into());
-    html.replace("__PC_NAME__", pc_name)
+    let pc = pc_name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    html.replace("__UPLOAD_SCRIPT__", include_str!("phone_upload.js"))
         .replace("__TOKEN_JSON__", &tok_json)
+        .replace("__PC_NAME__", &pc)
 }
 
 #[tauri::command]
@@ -585,12 +396,12 @@ pub async fn phone_state(state: State<'_, AppState>) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
-    if detect_lan_ip().is_none() {
+    let Some(ip) = detect_lan_ip() else {
         *state.phone_problem.lock() = Some("nonet".into());
         let p = build_state_payload(&state);
         let _ = app.emit("phone:state", p.clone());
         return Ok(p);
-    }
+    };
     if firewall_needs_permission() {
         *state.phone_problem.lock() = Some("firewall".into());
         let p = build_state_payload(&state);
@@ -606,7 +417,25 @@ pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<V
         return Ok(p);
     }
 
-    let server = match std::net::TcpListener::bind("0.0.0.0:0") {
+    let (tls, fingerprint) = match devices::tls(&state, &ip) {
+        Ok(pair) => pair,
+        Err(_) => {
+            *state.phone_problem.lock() =
+                Some("Could not prepare local HTTPS. Check Windows credentials.".into());
+            let payload = build_state_payload(&state);
+            let _ = app.emit("phone:state", payload.clone());
+            return Ok(payload);
+        }
+    };
+    // Keep bookmarks working if the LAN address and port are still available.
+    let preferred = state
+        .kv_get("phone_https_port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p >= 1024)
+        .unwrap_or(48761);
+    let server = match std::net::TcpListener::bind((ip.as_str(), preferred))
+        .or_else(|_| std::net::TcpListener::bind((ip.as_str(), 0)))
+    {
         Ok(s) => s,
         Err(e) => {
             *state.phone_problem.lock() = Some(format!("failed: {}", e));
@@ -617,6 +446,11 @@ pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<V
     };
     server.set_nonblocking(true).map_err(|e| e.to_string())?;
     let port = server.local_addr().map_err(|e| e.to_string())?.port();
+    let _ = state.kv_set("phone_https_port", &port.to_string());
+    state
+        .phone_devices
+        .lock()
+        .start(&state, format!("{ip}:{port}"), fingerprint);
     *state.phone_port.lock() = Some(port);
     let stop_flag = Arc::new(AtomicBool::new(false));
     *server_slot = Some(stop_flag.clone());
@@ -625,103 +459,71 @@ pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<V
     let token = state.phone_token.lock().clone();
     let app_clone = app.clone();
     std::thread::spawn(move || {
-        let transfer_stop = stop_flag.clone();
-        crate::phone_http::serve(server, stop_flag, token.clone(), move |mut req| {
-                let raw_url = req.url().to_string();
-                let req_tok = extract_query_param(&raw_url, "t").unwrap_or_default();
-                if req_tok != token {
-                    let _ = req.respond(
-                        tiny_http::Response::from_string("Invalid or expired QR link")
-                            .with_status_code(403),
-                    );
-                    return;
-                }
-
-                let ua = req
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("User-Agent"))
-                    .map(|h| h.value.as_str().to_string())
-                    .unwrap_or_default();
-                mark_phone_seen(&app_clone, &ua);
-
+        let session_stop = stop_flag.clone();
+        let cleanup = app_clone.clone();
+        crate::phone_http::serve(
+            server,
+            stop_flag,
+            token.clone(),
+            tls,
+            move || {
+                cleanup
+                    .state::<AppState>()
+                    .phone_devices
+                    .lock()
+                    .expire_uploads();
+            },
+            move |mut req| {
+                let raw_url = req.url().to_owned();
                 let path_only = raw_url.split('?').next().unwrap_or("/");
+                let landing = req.method() == &tiny_http::Method::Get && path_only == "/";
+                let invited = extract_query_param(&raw_url, "t").as_deref() == Some(token.as_str());
+                let st = app_clone.state::<AppState>();
+                let (visit, changed) = {
+                    let mut devices = st.phone_devices.lock();
+                    if session_stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    devices.visit(&req, landing, invited)
+                };
+                if changed {
+                    let _ = app_clone.emit("phone:state", build_state_payload(&st));
+                }
+                let (access, device_tag) = match visit {
+                    devices::Visit::Denied => {
+                        let _ = req.respond(
+                            tiny_http::Response::from_string(
+                                "Access ended. Scan the current QR code in Notch Island.",
+                            )
+                            .with_status_code(403),
+                        );
+                        return;
+                    }
+                    devices::Visit::Pending { code, cookie } => {
+                        devices::pending(req, &code, cookie);
+                        return;
+                    }
+                    devices::Visit::Approved(access, tag) => (access, tag),
+                };
+                let transfer_stop = access.revoked;
+                req.bind_device(transfer_stop.clone());
+                let uploads = access.uploads;
                 match (req.method(), path_only) {
-                    (tiny_http::Method::Post, "/upload") | (tiny_http::Method::Post, "/") => {
-                        let raw_name = extract_query_param(&raw_url, "name")
-                            .unwrap_or_else(|| format!("phone_{}.bin", AppState::now_ms()));
-                        let safe_name = sanitize_filename(&raw_name);
-                        if let Some(st) = app_clone.try_state::<AppState>() {
-                            let dest = unique_dest_path(&st.phone_dir, &safe_name);
-                            let mut ok_write = false;
-                            let mut created = false;
-                            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
-                                created = true;
-                                let mut buf = vec![0u8; 64 * 1024];
-                                ok_write = true;
-                                loop {
-                                    if transfer_stop.load(Ordering::SeqCst) { ok_write = false; break; }
-                                    match std::io::Read::read(req.as_reader(), &mut buf) {
-                                        Ok(0) => break,
-                                        Ok(n) => {
-                                            if f.write_all(&buf[..n]).is_err() {
-                                                ok_write = false;
-                                                break;
-                                            }
-                                        }
-                                        Err(_) => {
-                                            ok_write = false;
-                                            break;
-                                        }
-                                    }
-                                }
-                                ok_write = ok_write && req.remaining() == 0 && !transfer_stop.load(Ordering::SeqCst);
-                                if ok_write && f.sync_all().is_err() { ok_write = false; }
-                            }
-                            if ok_write {
-                                let item = crate::drop_target::make_shelf_item(
-                                    &dest.to_string_lossy(),
-                                    true,
-                                );
-                                let _guard = st.shelf_writes.lock();
-                                if transfer_stop.load(Ordering::SeqCst) {
-                                    let _ = std::fs::remove_file(&dest);
-                                    return;
-                                }
-                                let mut shelf = st.shelf_items();
-                                shelf.insert(0, item.clone());
-                                if st.save_shelf(&shelf).is_err() {
-                                    let _ = std::fs::remove_file(&dest);
-                                    let _ = req.respond(tiny_http::Response::from_string("Could not save to shelf").with_status_code(500));
-                                    return;
-                                }
-                                drop(_guard);
-                                let _ = app_clone.emit("shelf:changed", json!(&shelf));
-                                let _ = app_clone.emit(
-                                    "phone:got",
-                                    json!({
-                                        "kind": "file",
-                                        "path": item.path,
-                                        "name": item.name,
-                                        "size": item.size,
-                                        "icon": item.icon
-                                    }),
-                                );
-                                let _ = req.respond(tiny_http::Response::from_string("OK"));
-                            } else {
-                                if created { let _ = std::fs::remove_file(&dest); }
-                                let _ = req.respond(
-                                    tiny_http::Response::from_string("Write failed")
-                                        .with_status_code(500),
-                                );
-                            }
-                        }
+                    (tiny_http::Method::Post, "/upload" | "/" | "/cancel" | "/pause") => {
+                        uploads.handle(req, &app_clone, &transfer_stop, path_only == "/cancel");
                     }
                     (tiny_http::Method::Post, "/text") => {
                         let mut text = String::new();
                         if std::io::Read::read_to_string(req.as_reader(), &mut text).is_err()
-                            || req.remaining() != 0 || transfer_stop.load(Ordering::SeqCst) {
-                            let _ = req.respond(tiny_http::Response::from_string("Incomplete or cancelled text transfer").with_status_code(400));
+                            || req.remaining() != 0
+                            || transfer_stop.load(Ordering::SeqCst)
+                        {
+                            let _ = req.respond(
+                                tiny_http::Response::from_string(
+                                    "Incomplete or cancelled text transfer",
+                                )
+                                .with_status_code(400),
+                            );
                             return;
                         }
                         let trimmed = text.trim().to_string();
@@ -737,8 +539,8 @@ pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<V
                                     );
                                 }
                             }
-                            let is_link = trimmed.starts_with("http://")
-                                || trimmed.starts_with("https://");
+                            let is_link =
+                                trimmed.starts_with("http://") || trimmed.starts_with("https://");
                             let _ = app_clone.emit(
                                 "phone:got",
                                 json!({
@@ -753,9 +555,21 @@ pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<V
                         let body = if let Some(st) = app_clone.try_state::<AppState>() {
                             let pc = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
                             let mut offered = st.phone_files.lock().clone();
+                            // Each browser sees only its own download acknowledgements.
+                            let mut received = access.received.lock();
+                            let offered_ids: HashSet<&str> =
+                                offered.iter().filter_map(|f| f["id"].as_str()).collect();
+                            received.retain(|id, _| offered_ids.contains(id.as_str()));
+                            drop(offered_ids);
                             for file in &mut offered {
-                                if let Some(obj) = file.as_object_mut() { obj.remove("path"); }
+                                let taken = file["id"].as_str().and_then(|id| received.get(id));
+                                if let Some(obj) = file.as_object_mut() {
+                                    obj.remove("path");
+                                }
+                                file["taken"] = json!(taken.is_some());
+                                file["takenAt"] = json!(taken);
                             }
+                            drop(received);
                             json!({
                                 "computer": pc,
                                 "offered": offered
@@ -785,51 +599,36 @@ pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<V
                                 })
                         });
                         if let Some((file_path, file_name)) = found {
-                            if let Ok(file) = std::fs::File::open(&file_path) {
-                                let fallback: String = file_name.chars().map(|c| {
-                                    if c.is_ascii_graphic() && !matches!(c, '"' | '\\') { c } else { '_' }
-                                }).collect();
-                                let encoded: String = url::form_urlencoded::byte_serialize(file_name.as_bytes()).collect();
-                                let cd = format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{}", encoded.replace('+', "%20"));
-                                let resp = tiny_http::Response::from_file(file)
-                                    .with_header(
-                                        tiny_http::Header::from_bytes(
-                                            "Content-Type",
-                                            "application/octet-stream",
-                                        )
-                                        .unwrap(),
-                                    )
-                                    .with_header(
-                                        tiny_http::Header::from_bytes(
-                                            "Content-Disposition",
-                                            cd.as_bytes(),
-                                        )
-                                        .unwrap(),
-                                    );
-                                if req.respond(resp).is_ok() {
-                                    if let Some(st) = app_clone.try_state::<AppState>() {
-                                        {
-                                            let mut files = st.phone_files.lock();
-                                            for it in files.iter_mut() {
-                                                if it.get("id").and_then(|x| x.as_str())
-                                                    == Some(req_id)
-                                                {
-                                                    if let Some(obj) = it.as_object_mut() {
-                                                        obj.insert("taken".into(), json!(true));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        let _ = app_clone
-                                            .emit("phone:state", build_state_payload(&st));
+                            if transfer::download(
+                                req,
+                                &file_path,
+                                &file_name,
+                                &app_clone,
+                                &transfer_stop,
+                            ) {
+                                access
+                                    .received
+                                    .lock()
+                                    .insert(req_id.to_owned(), AppState::now_ms());
+                                if let Some(st) = app_clone.try_state::<AppState>() {
+                                    let changed = {
+                                        let mut files = st.phone_files.lock();
+                                        files
+                                            .iter_mut()
+                                            .find(|file| file["id"] == req_id)
+                                            .is_some_and(|file| {
+                                                let first = file["taken"] != true;
+                                                file["taken"] = json!(true);
+                                                file["takenAt"] = json!(AppState::now_ms());
+                                                first
+                                            })
+                                    };
+                                    if changed {
+                                        let _ =
+                                            app_clone.emit("phone:state", build_state_payload(&st));
                                         let _ = app_clone.emit("phone:taken", json!(file_name));
                                     }
                                 }
-                            } else {
-                                let _ = req.respond(
-                                    tiny_http::Response::from_string("File missing")
-                                        .with_status_code(404),
-                                );
                             }
                         } else {
                             let _ = req.respond(
@@ -837,9 +636,9 @@ pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<V
                             );
                         }
                     }
-                    _ => {
+                    (tiny_http::Method::Get, "/") => {
                         let pc = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
-                        let html = render_phone_page(&token, &pc);
+                        let html = render_phone_page(&token, &format!("{pc} · {device_tag}"));
                         let resp = tiny_http::Response::from_string(html).with_header(
                             tiny_http::Header::from_bytes(
                                 "Content-Type",
@@ -849,8 +648,12 @@ pub async fn phone_start(app: AppHandle, state: State<'_, AppState>) -> Result<V
                         );
                         let _ = req.respond(resp);
                     }
+                    _ => {
+                        let _ = req.respond(tiny_http::Response::empty(404));
+                    }
                 }
-        });
+            },
+        );
     });
 
     let payload = build_state_payload(&state);
@@ -867,8 +670,8 @@ pub async fn phone_stop(app: AppHandle, state: State<'_, AppState>) -> Result<Va
     state.phone_running.store(false, Ordering::SeqCst);
     *state.phone_token.lock() = AppState::gen_token();
     *state.phone_port.lock() = None;
-    *state.phone_device.lock() = None;
-    *state.phone_last_seen.lock() = None;
+    state.phone_devices.lock().clear();
+    state.phone_files.lock().clear();
     *state.phone_problem.lock() = None;
     let payload = build_state_payload(&state);
     let _ = app.emit("phone:state", payload.clone());
@@ -883,8 +686,6 @@ pub async fn phone_renew(app: AppHandle, state: State<'_, AppState>) -> Result<V
     } else {
         *state.phone_token.lock() = AppState::gen_token();
     }
-    *state.phone_device.lock() = None;
-    *state.phone_last_seen.lock() = None;
     if was_running {
         phone_start(app, state).await
     } else {
@@ -903,7 +704,11 @@ pub async fn phone_send(
         let mut list = state.phone_files.lock();
         let mut existing: HashSet<String> = list
             .iter()
-            .filter_map(|v| v.get("path").and_then(|x| x.as_str()).map(|s| s.to_ascii_lowercase()))
+            .filter_map(|v| {
+                v.get("path")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_ascii_lowercase())
+            })
             .collect();
         for raw in paths.unwrap_or_default() {
             let p = Path::new(&raw);
