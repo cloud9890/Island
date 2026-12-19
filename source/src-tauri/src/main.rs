@@ -745,7 +745,8 @@ mod tests {
         // Last input idle check executes cleanly without panicking
         let idle1 = win::last_input_idle_ms();
         let idle2 = win::last_input_idle_ms();
-        assert!(idle1 <= u64::MAX && idle2 <= u64::MAX);
+        // LASTINPUTINFO timestamps wrap at the 32-bit tick boundary.
+        assert!(idle1 <= u64::from(u32::MAX) && idle2 <= u64::from(u32::MAX));
     }
 
     #[test]

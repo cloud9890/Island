@@ -685,7 +685,10 @@ async fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
         SettingHotkeyKind::Toggle | SettingHotkeyKind::Palette | SettingHotkeyKind::Chat
         | SettingHotkeyKind::Clipboard | SettingHotkeyKind::WebAi
     )) {
-        crate::settings_window::request_panel(app);
+        if let Err(error) = crate::settings_window::request_panel(app).await {
+            state.log(&error);
+            return;
+        }
     }
     match action {
         HotkeyAction::Setting(kind) => match kind {
@@ -752,8 +755,7 @@ async fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
                 let _ = crate::vpn::vpn_toggle_now(app.clone(), state, None).await;
             }
             SettingHotkeyKind::MediaPill => {
-                let next = {
-                    let mut s = state.settings.lock();
+                if let Err(error) = crate::commands::edit_preference(app, &state, |s| {
                     s.media_pill = match s.media_pill.as_str() {
                         "normal" => "title",
                         "title" => "player",
@@ -761,10 +763,9 @@ async fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
                         _ => "normal",
                     }
                     .into();
-                    let _ = state.save_settings(&s);
-                    s.clone()
-                };
-                let _ = app.emit("settings:changed", json!(&next));
+                }) {
+                    state.log(&error);
+                }
             }
             SettingHotkeyKind::Theme => {
                 let _ = crate::commands::theme_flip(app.clone(), state).await;

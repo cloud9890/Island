@@ -39,6 +39,7 @@ fn set_parked(app: &AppHandle, parked: bool) {
         hotkeys::set_recording(app, false);
         state.log("Settings minimized or closed, panel released");
     }
+    let _ = app.emit_to("island", "island:parked", parked);
     win::sync_cursor_hit_test(app, &state);
     win::apply_island_style_now(app);
 }
@@ -78,8 +79,7 @@ pub async fn open(app: &AppHandle, section: Option<String>) -> Result<(), String
             set_parked(handle, true);
             let result = (|| -> tauri::Result<()> {
                 if !unsafe { IsWindowVisible(hwnd).as_bool() } {
-                    // Only an explicit close sleeps the page. Taskbar minimize
-                    // and restore are handled by Windows and WebView2.
+                    // Taskbar minimize and restore belong to Windows.
                     aux_windows::set_page_activity(handle, "settings", true);
                     window.show()?;
                 }
@@ -90,7 +90,6 @@ pub async fn open(app: &AppHandle, section: Option<String>) -> Result<(), String
                     let _ = SetForegroundWindow(hwnd);
                 }
                 window.set_focus()?;
-                *handle.state::<AppState>().settings_target.lock() = section.clone();
                 if let Some(section) = section {
                     handle.emit_to("settings", "settings:goto", section)?;
                 }
@@ -104,19 +103,33 @@ pub async fn open(app: &AppHandle, section: Option<String>) -> Result<(), String
 
 // Explicit panel requests (tray, shortcuts, Ask) may switch windows. A
 // delayed WebView focus request or a hover must never minimize Settings.
-pub fn request_panel(app: &AppHandle) {
-    if !blocks_panel() {
-        return;
-    }
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let hwnd = HWND(SETTINGS.load(Ordering::SeqCst) as *mut _);
-        if on_screen() && unsafe { IsWindowEnabled(hwnd).as_bool() } {
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+pub async fn request_panel(app: &AppHandle) -> Result<(), String> {
+    // Queue the request behind any pending Settings open. Wait for the
+    // unpark event before sending the shortcut or captured question.
+    aux_windows::SETTINGS
+        .run(app, false, |handle, _| {
+            let hwnd = HWND(SETTINGS.load(Ordering::SeqCst) as *mut _);
+            if on_screen() && unsafe { IsWindowEnabled(hwnd).as_bool() } {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                }
             }
+            let blocked = on_screen();
+            set_parked(handle, blocked);
+            if blocked {
+                return Err("Close the active Settings dialog first.".into());
+            }
+            Ok(())
+        })
+        .await
+}
+
+pub fn toggle_panel(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = crate::commands::toggle(handle.clone()).await {
+            handle.state::<AppState>().log(&error);
         }
-        set_parked(&handle, on_screen());
     });
 }
 

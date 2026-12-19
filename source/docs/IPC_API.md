@@ -1,14 +1,15 @@
-# Island (`v1.3.8`) — Tauri v2 IPC Contract
+# Island (`v1.3.9`) — Tauri v2 IPC Contract
 
 The tables document IPC commands and events used by the frontend bundles in `source/dist/assets`.
 
 > The table lists the JavaScript wrappers. In this working copy, files_held defaults to the shelf and accepts an optional paths array. It returns objects with path and processes. Recording failures emit record:error with a message, and record:done is reserved for finalized files. Update commands return a configuration error when no signed release channel was supplied at build time.
 
-## On-demand windows in 1.3.7
+## On-demand windows
 
 Only the panel is created automatically. Each secondary page calls `auxiliary_ready` once its listeners are registered. The command uses the calling WebView label. The first request waits for this signal for up to 12 seconds after creation. A timeout releases the unresponsive page so the next request can retry.
 
-- Settings receives `settings:goto` after resuming. Its native window persists to preserve edits. Closing Settings hides it and requests a lower memory target and best-effort WebView2 suspension. Native minimize and restore keep the page awake. While Settings is visible the folded panel passes clicks through. The synchronous report_island_rect handler updates the native panel region in message order.
+- Settings receives `settings:goto` once its listeners are ready. Closing hides the page and lowers its memory target. Native minimize and restore keep the page awake. The `island:parked` event folds the panel and disables input until Settings is minimized or closed.
+- Panel requests wait for Settings to release input. The synchronous `report_island_rect` and `set_island_hidden` commands preserve page order. The rounded hit test controls mouse pass-through independently of rendering.
 - Screenshots and recordings share the selection overlay. A full-screen screenshot bypasses it. The overlay releases its frame on exit and its WebView after 15 idle seconds.
 - The editor receives `editor:load` after the selected path is set. `editor_image` returns a data URL string. Closing the editor releases the window.
 - Desktop snow starts only when active and releases its WebView after five inactive seconds. Reopening a temporary window invalidates any pending release.
@@ -39,7 +40,7 @@ The Settings window reads `news_get` once at startup. It returns `version`, `fro
 - `capture_start` accepts mode `ask`. The overlay calls `capture_region` with normalized x, y, width and height. The handler requires a valid selection on the cached frame and emits `capture:question` to Island with the cropped JPEG data URL. The chat panel uses `attach_data` to add it to the pending attachments. Only sending the draft starts the AI request.
 - The dashboard uses `agents_now`, `agents:update` and `agents_connections`. Connection settings are under Live events.
 
-## Tauri Commands (176)
+## JavaScript command wrappers (172)
 
 | Command Name | JS Wrapper Method | Payload Arguments |
 |---|---|---|
@@ -100,7 +101,6 @@ The Settings window reads `news_get` once at startup. It returns `version`, `fro
 | `hotkey_recording` | `hotkeyRecording` | `{on:e}` |
 | `hotkeys_check` | `hotkeysCheck` | `{}` |
 | `installed_browsers` | `installedBrowsers` | `{}` |
-| `island_tall` | `islandTall` | `{on:e}` |
 | `launcher_add` | `launcherAdd` | `{paths:e}` |
 | `launcher_add_link` | `launcherAddLink` | `{link:e,name:t,icon:n}` |
 | `launcher_edit_link` | `launcherEditLink` | `{id:e,link:t,name:n,icon:r}` |
@@ -129,7 +129,6 @@ The Settings window reads `news_get` once at startup. It returns `version`, `fro
 | `monitors_list` | `monitorsList` | `{}` |
 | `news_get` | `newsGet` | `{}` |
 | `news_told` | `newsTold` | `{}` |
-| `notch_pill` | `notchPill` | `{height:e}` |
 | `note_folders_get` | `noteFoldersGet` | `{}` |
 | `note_folders_set` | `noteFoldersSet` | `{json:e}` |
 | `note_get` | `noteGet` | `{}` |
@@ -173,14 +172,12 @@ The Settings window reads `news_get` once at startup. It returns `version`, `fro
 | `reminders_get` | `remindersGet` | `{}` |
 | `reminders_set` | `remindersSet` | `{json:e}` |
 | `report_island_rect` | `reportRect` | `{x:e,y:t,w:n,h:r,expanded:i,tucked:a,through:o}` |
-| `report_page_scale` | `reportPageScale` | `{width:e}` |
 | `restart_island` | `restartIsland` | `{}` |
 | `run_shell` | `runShell` | `{shell:e,command:t}` |
 | `runs_as_admin` | `runsAsAdmin` | `{}` |
 | `set_island_hidden` | `setIslandHidden` | `{hidden:e}` |
 | `settings_get` | `settingsGet` | `{}` |
 | `settings_set` | `settingsSet` | `{settings:e}` |
-| `settings_target` | `settingsTarget` | `{}` |
 | `shelf_add` | `shelfAdd` | `{paths:e}` |
 | `shelf_clear` | `shelfClear` | `{}` |
 | `shelf_list` | `shelfList` | `{}` |
@@ -220,11 +217,10 @@ The Settings window reads `news_get` once at startup. It returns `version`, `fro
 | `wifi_leave` | `wifiLeave` | `{}` |
 | `wifi_networks` | `wifiNetworks` | `{}` |
 
-## Backend Events (79)
+## Frontend event subscriptions (78)
 
 | Event Name | Subscribing Bundle(s) |
 |---|---|
-| `+` | `island-BIvltLhM.js` |
 | `agents:ask` | `island-BIvltLhM.js` |
 | `agents:ask-done` | `island-BIvltLhM.js` |
 | `agents:card` | `island-BIvltLhM.js` |
@@ -232,37 +228,37 @@ The Settings window reads `news_get` once at startup. It returns `version`, `fro
 | `ai:chunk` | `Liquid-B0G64ooe.js` |
 | `ai:done` | `Liquid-B0G64ooe.js` |
 | `ai:error` | `Liquid-B0G64ooe.js` |
-| `allow` | `island-BIvltLhM.js` |
 | `audio:state` | `island-BIvltLhM.js` |
 | `bt:came` | `island-BIvltLhM.js` |
 | `bt:devices` | `island-BIvltLhM.js` |
 | `bt:low` | `island-BIvltLhM.js` |
-| `capture:question` | `island-BIvltLhM.js` |
 | `capture:done` | `island-BIvltLhM.js` |
 | `capture:error` | `island-BIvltLhM.js` |
+| `capture:question` | `island-BIvltLhM.js` |
 | `clipboard:new` | `island-BIvltLhM.js` |
 | `cursor:near` | `island-BIvltLhM.js` |
-| `default` | `island-BIvltLhM.js` |
 | `desktop:virtual` | `island-BIvltLhM.js` |
 | `dictation:done` | `island-BIvltLhM.js` |
 | `dictation:error` | `island-BIvltLhM.js` |
 | `dictation:level` | `island-BIvltLhM.js` |
 | `dictation:state` | `island-BIvltLhM.js` |
-| `done` | `settings-CgqUxvTH.js` |
 | `downloads:done` | `island-BIvltLhM.js` |
 | `downloads:update` | `island-BIvltLhM.js` |
-| `failed` | `settings-CgqUxvTH.js` |
+| `editor:load` | `editor-2C2Eogkv.js` |
 | `fullscreen` | `island-BIvltLhM.js` |
+| `hotkeys:problems` | `settings-CgqUxvTH.js` |
 | `hover` | `island-BIvltLhM.js` |
-| `idle` | `settings-CgqUxvTH.js` |
 | `input:caps` | `island-BIvltLhM.js` |
 | `input:lang` | `island-BIvltLhM.js` |
 | `input:layout` | `island-BIvltLhM.js` |
+| `island:blur` | `island-BIvltLhM.js` |
 | `island:desktop` | `island-BIvltLhM.js` |
 | `island:edge` | `island-BIvltLhM.js` |
+| `island:force-close` | `island-BIvltLhM.js` |
 | `island:keep` | `island-BIvltLhM.js` |
 | `island:note` | `island-BIvltLhM.js` |
 | `island:palette` | `island-BIvltLhM.js` |
+| `island:parked` | `island-BIvltLhM.js` |
 | `island:shy` | `island-BIvltLhM.js` |
 | `island:toggle` | `island-BIvltLhM.js` |
 | `island:warn` | `island-BIvltLhM.js` |
@@ -286,13 +282,12 @@ The Settings window reads `news_get` once at startup. It returns `version`, `fro
 | `power:update` | `island-BIvltLhM.js` |
 | `privacy:update` | `island-BIvltLhM.js` |
 | `record:done` | `island-BIvltLhM.js` |
+| `record:error` | `island-BIvltLhM.js` |
 | `record:started` | `island-BIvltLhM.js` |
-| `renew` | `island-BIvltLhM.js` |
 | `settings:changed` | `island-BIvltLhM.js`, `settings-CgqUxvTH.js`, `type-CQUtAWiw.js` |
 | `settings:goto` | `settings-CgqUxvTH.js` |
 | `settings:hotkey` | `settings-CgqUxvTH.js` |
 | `shelf:changed` | `island-BIvltLhM.js` |
-| `start` | `island-BIvltLhM.js` |
 | `system:load` | `island-BIvltLhM.js` |
 | `update:available` | `island-BIvltLhM.js` |
 | `update:none` | `island-BIvltLhM.js` |

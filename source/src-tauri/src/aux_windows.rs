@@ -7,12 +7,9 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
-use webview2_com::{
-    Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    },
-    TrySuspendCompletedHandler,
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
 };
 use windows::core::Interface;
 
@@ -161,9 +158,9 @@ impl Slot {
     }
 }
 
-// ShowWindow changes the native parent, but the embedded browser has its
-// own visibility flag. Stop painting both hidden pages. Only Settings can
-// sleep completely: the main page still handles shortcuts and reminders.
+// Keep the page alive for rapid reopen. A pending asynchronous suspend
+// could otherwise finish after the next show. Hidden views still get the
+// low memory target and stop painting.
 pub fn set_page_activity(app: &AppHandle, label: &'static str, active: bool) {
     let Some(view) = app.get_webview(label) else {
         return;
@@ -180,16 +177,6 @@ pub fn set_page_activity(app: &AppHandle, label: &'static str, active: bool) {
             } else {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
             });
-        }
-        if label == "settings" {
-            if let Ok(suspend) = core.cast::<ICoreWebView2_3>() {
-                if active {
-                    let _ = suspend.Resume();
-                } else {
-                    let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-                    let _ = suspend.TrySuspend(&done);
-                }
-            }
         }
     });
 }

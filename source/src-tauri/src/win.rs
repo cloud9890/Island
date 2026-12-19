@@ -8,11 +8,10 @@ use std::os::windows::ffi::OsStringExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW,
-    MonitorFromWindow, SetWindowRgn, HDC, HMONITOR, MONITORINFOEXW, RGN_OR,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFOEXW,
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -27,7 +26,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 static PREV_OUTSIDE_CLICK_DOWN: AtomicBool = AtomicBool::new(false);
-static LAYERED_ALPHA_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PENDING_STYLE_SYNC: AtomicBool = AtomicBool::new(false);
 static PENDING_SNOW_STYLE_SYNC: AtomicBool = AtomicBool::new(false);
 static SNOW_HWND_RAW: AtomicIsize = AtomicIsize::new(0);
@@ -36,8 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetAncestor, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, ASFW_ANY, GA_ROOT, GWL_EXSTYLE, GW_OWNER, HWND_TOPMOST, LWA_ALPHA, SM_CXSCREEN,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, ASFW_ANY, GA_ROOT, GWL_EXSTYLE, GW_OWNER, HWND_TOPMOST, SM_CXSCREEN,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
     SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
@@ -399,8 +397,15 @@ pub fn position_island_window(app: &AppHandle, offset_x: i32) {
                 (0, 0, unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800))
             };
             let phys_w = (760.0 * scale * zoom).round() as i32;
-            let phys_off = (offset_x as f64 * scale).round() as i32;
-            let x = mon_x + ((screen_w - phys_w) / 2) + phys_off;
+            // Settings expresses position as a percentage of the travel
+            // available to the open card on the selected monitor.
+            let travel = screen_w - phys_w;
+            let fraction = if travel > 0 {
+                (offset_x.clamp(-100, 100) + 100) as f64 / 200.0
+            } else {
+                0.5
+            };
+            let x = mon_x + (travel as f64 * fraction).round() as i32;
             let _ = win.set_position(tauri::PhysicalPosition::new(x, mon_y));
             configure_floating_window(&win);
             // Initialize tao's visibility flag at startup. Subsequent temporary
@@ -465,81 +470,10 @@ pub fn foreground_belongs_to_island(app: &AppHandle) -> bool {
     }
 }
 
-// The host is 760 x 820 CSS pixels, mostly empty. A cursor poll alone
-// leaves that entire window clickable between mouse movement and the next
-// style change. Bound it before accepting input, even if the poll is late.
-// Outside the panel, allow decorations to extend beyond the hit area once
-// the host is click-through. Keep the folded bound as a second guard while
-// Settings is active.
-#[derive(Clone, Copy, PartialEq)]
-struct PanelRegion {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-    diameter: i32,
-}
-
-thread_local! {
-    static APPLIED_REGION: std::cell::Cell<Option<PanelRegion>> = const { std::cell::Cell::new(None) };
-}
-
+// The WebView paints outside the pill (animation, liquid edges and snow).
+// A Win32 region would clip those pixels as well as the mouse target.
 fn corner_radius(width: f64, height: f64, expanded: bool) -> f64 {
     (height.min(width) / 2.0).min(if expanded { 32.0 } else { 26.0 })
-}
-
-fn panel_region(app: &AppHandle) -> Option<PanelRegion> {
-    let state = app.state::<AppState>();
-    let (_, _, _, scale) = island_origin_and_scale(app, &state)?;
-    let (x, y, w, h, expanded, tucked, through) = state.last_rect.lock().current;
-    if tucked || through || w <= 0.0 || h <= 0.0 {
-        return None;
-    }
-    // Match the page's capsule and square-topped notch corner radii.
-    let diameter = 2.0 * corner_radius(w, h, expanded);
-    Some(PanelRegion {
-        left: (x * scale).floor() as i32,
-        top: (y * scale).floor() as i32,
-        right: ((x + w) * scale).ceil() as i32,
-        bottom: ((y + h) * scale).ceil() as i32,
-        diameter: (diameter * scale).round() as i32,
-    })
-}
-
-// Main window only, on its owning thread. Windows takes ownership of
-// the final HRGN only on success. Never enable input after a failed clip.
-fn set_panel_region(hwnd: HWND, region: Option<PanelRegion>) -> bool {
-    if APPLIED_REGION.get() == region {
-        return true;
-    }
-    unsafe {
-        let handle = if let Some(r) = region {
-            let clip = CreateRoundRectRgn(
-                r.left, r.top, r.right + 1, r.bottom + 1, r.diameter, r.diameter,
-            );
-            if clip.0.is_null() {
-                return false;
-            }
-            if r.top == 0 {
-                let top = CreateRectRgn(r.left, 0, r.right, r.diameter / 2);
-                if !top.0.is_null() {
-                    let _ = CombineRgn(Some(clip), Some(clip), Some(top), RGN_OR);
-                    let _ = DeleteObject(top.into());
-                }
-            }
-            Some(clip)
-        } else {
-            None
-        };
-        if SetWindowRgn(hwnd, handle, true) == 0 {
-            if let Some(clip) = handle {
-                let _ = DeleteObject(clip.into());
-            }
-            return false;
-        }
-        APPLIED_REGION.set(region);
-    }
-    true
 }
 
 pub fn apply_island_style_now(app: &AppHandle) {
@@ -547,18 +481,18 @@ pub fn apply_island_style_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window("island") else {
         return;
     };
-    let (ignore, through, op_through, focus_held, hidden) = if let Some(st) = app.try_state::<AppState>() {
+    let (ignore, through, focus_held, hidden) = if let Some(st) = app.try_state::<AppState>() {
         (
             st.ignore_cursor.load(Ordering::SeqCst),
-            st.through_mode.load(Ordering::SeqCst),
-            st.opacity_through_val.load(Ordering::SeqCst),
+            // Through applies to folded modes. A shortcut-opened card
+            // remains interactive, and the WebView paints opacity once.
+            st.last_rect.lock().current.6,
             st.focus_held.load(Ordering::SeqCst),
             st.island_hidden.load(Ordering::SeqCst),
         )
     } else {
-        (true, false, 45, false, false)
+        (true, false, false, false)
     };
-    let need_layered_alpha = through && op_through < 100;
 
     if let Ok(hwnd) = win.hwnd() {
         if let Some(st) = app.try_state::<AppState>() {
@@ -570,40 +504,22 @@ pub fn apply_island_style_now(app: &AppHandle) {
             // Keep WS_EX_LAYERED permanently on the transparent DirectComposition window so DWM
             // never destroys/recreates the visual tree on hover and WS_EX_TRANSPARENT hit-test
             // pass-through always stays responsive.
-            let parked = settings_window::blocks_panel();
-            let suspended = hidden || parked;
-            let clip = if parked || !(hidden || ignore || through) {
-                panel_region(app)
-            } else {
-                None
-            };
-            let bounded = clip.is_some() && set_panel_region(hwnd, clip);
+            let suspended = hidden || settings_window::blocks_panel();
             let next = compute_island_ex_style(
-                ex, ignore || suspended || !bounded, through, focus_held && !suspended,
+                ex, ignore || suspended, through, focus_held && !suspended,
             );
             if next != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
-                );
-            }
-            // Remove the clip only after the OS confirms pass-through.
-            let pass_mask = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
-            if clip.is_none() && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & pass_mask == pass_mask {
-                set_panel_region(hwnd, None);
-            }
-            if need_layered_alpha {
-                LAYERED_ALPHA_ACTIVE.store(true, Ordering::SeqCst);
-                let alpha: u8 = ((op_through * 255) / 100).clamp(20, 255) as u8;
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
-            } else if LAYERED_ALPHA_ACTIVE.swap(false, Ordering::SeqCst) {
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                // Mouse pass-through doesn't change the frame. Rebuilding it
+                // on every edge crossing interrupts DirectComposition.
+                if (next ^ ex) & !(WS_EX_TRANSPARENT.0 as isize) != 0 {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                    );
+                }
             }
         }
     }
@@ -745,7 +661,6 @@ pub(crate) fn suspend_island_input(app: &AppHandle) {
         let _ = app.emit("hover", false);
     }
     release_island_focus(app);
-    let _ = app.emit("island:force-close", true);
 }
 
 fn apply_show_managed_window(app: &AppHandle, label: &str) {
@@ -852,10 +767,6 @@ pub fn hide_managed_window(app: &AppHandle, label: &str) {
         let label_owned = label.to_string();
         let _ = app.run_on_main_thread(move || apply_hide_managed_window(&app_c, &label_owned));
     }
-}
-
-pub fn apply_ignore_cursor_on_main(app: &AppHandle, _ignore: bool) {
-    schedule_island_style_sync(app);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1096,7 +1007,8 @@ pub fn sync_cursor_hit_test(app: &AppHandle, state: &AppState) {
             && (cx as f64) <= right
             && (cy as f64) >= top
             && (cy as f64) <= bottom;
-        let inside = over_content || (within_margin && state.is_hovered.load(Ordering::SeqCst));
+        let inside = !force_through
+            && (over_content || (within_margin && state.is_hovered.load(Ordering::SeqCst)));
         let prev_hover = state.is_hovered.swap(inside, Ordering::SeqCst);
         if inside != prev_hover {
             let _ = app.emit("hover", inside);
@@ -1129,7 +1041,7 @@ pub fn sync_cursor_hit_test(app: &AppHandle, state: &AppState) {
     // Transparent area outside the pill/card (or when hidden) must ALWAYS pass clicks straight through
     let prev_ignore = state.ignore_cursor.swap(should_ignore, Ordering::SeqCst);
     let actual_ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
-    let through_mode = state.through_mode.load(Ordering::SeqCst);
+    let through_mode = state.last_rect.lock().current.6;
     let focus_held = state.focus_held.load(Ordering::SeqCst);
     let expected_ex = compute_island_ex_style(actual_ex, should_ignore, through_mode, focus_held && !suspended);
     if should_ignore != prev_ignore || island_ex_style_needs_sync(actual_ex, expected_ex) {
@@ -1197,17 +1109,6 @@ fn schedule_snow_style_sync(app: &AppHandle) {
             .is_err()
         {
             PENDING_SNOW_STYLE_SYNC.store(false, Ordering::SeqCst);
-        }
-    }
-}
-
-pub fn apply_island_rect(app: &AppHandle, through: bool) {
-    if let Some(state) = app.try_state::<AppState>() {
-        if through {
-            state.ignore_cursor.store(true, Ordering::SeqCst);
-            schedule_island_style_sync(app);
-        } else {
-            sync_cursor_hit_test(app, &state);
         }
     }
 }
@@ -1720,6 +1621,7 @@ pub fn spawn_background_monitors(app: AppHandle) {
 
     // Slow telemetry loop (~2s) for privacy, system load, battery, Bluetooth, OBS, notifications & weather
     std::thread::spawn(move || {
+        let mut prev_privacy = Value::Null;
         let mut prev_batt = Value::Null;
         let mut prev_bt: Vec<Value> = Vec::new();
         let mut bt_seeded = false;
@@ -1731,9 +1633,12 @@ pub fn spawn_background_monitors(app: AppHandle) {
         loop {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let priv_state = crate::privacy::current_privacy_state();
-                let _ = app.emit("privacy:update", priv_state);
+                if priv_state != prev_privacy {
+                    prev_privacy = priv_state;
+                    let _ = app.emit_to("island", "privacy:update", &prev_privacy);
+                }
                 let load = crate::controls::read_system_load();
-                let _ = app.emit("system:load", load);
+                let _ = app.emit_to("island", "system:load", load);
                 let batt = crate::controls::read_battery_status();
                 if batt != prev_batt {
                     prev_batt = batt.clone();
@@ -1797,8 +1702,8 @@ pub fn spawn_background_monitors(app: AppHandle) {
 
                 poll_wpn_notifications(&app, &mut wpn_last_id, &mut wpn_init);
 
-                // Weather: immediate (~1.5s) at boot, then every 20 minutes (600 ticks @ 2s)
-                if tick == 1 || tick % 600 == 0 {
+                // The panel requests the first forecast during bootstrap.
+                if tick != 0 && tick % 600 == 0 {
                     crate::commands::spawn_weather_refresh(app.clone());
                 }
                 crate::phone::tick_phone_heartbeat(&app);

@@ -10,16 +10,26 @@ export function signalReady(...registrations) {
 
 export function pollWhileVisible(refresh, interval) {
   let timer;
-  function sync() {
-    clearInterval(timer);
-    if (document.hidden) return;
-    refresh();
-    timer = setInterval(refresh, interval);
+  let running = false;
+  let mounted = true;
+  async function sync() {
+    clearTimeout(timer);
+    if (!mounted || document.hidden || running) return;
+    running = true;
+    try {
+      await refresh();
+    } catch (error) {
+      console.error("Could not refresh visible window", error);
+    } finally {
+      running = false;
+      if (mounted && !document.hidden) timer = setTimeout(sync, interval);
+    }
   }
   document.addEventListener("visibilitychange", sync);
   sync();
   return () => {
-    clearInterval(timer);
+    mounted = false;
+    clearTimeout(timer);
     document.removeEventListener("visibilitychange", sync);
   };
 }

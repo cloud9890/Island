@@ -66,11 +66,23 @@ pub fn run() {
         return;
     }
     let app_state = state::AppState::new();
+    let mut context = tauri::generate_context!();
+    // WebViews sharing a profile must start with the same arguments.
+    // Apply the saved choice once, before constructing the first window.
+    if !app_state.settings.lock().gpu_acceleration {
+        for window in &mut context.config_mut().app.windows {
+            let args = window.additional_browser_args.get_or_insert_with(String::new);
+            if !args.is_empty() {
+                args.push(' ');
+            }
+            args.push_str("--disable-gpu");
+        }
+    }
 
     tauri::Builder::default()
         .manage(app_state)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            use tauri::{Emitter, Manager};
+            use tauri::Manager;
             if let Some(st) = app.try_state::<state::AppState>() {
                 st.log("single_instance: second launch woke existing process");
             }
@@ -78,9 +90,8 @@ pub fn run() {
                 .try_state::<state::AppState>()
                 .map(|s| s.settings.lock().offset_x)
                 .unwrap_or(0);
-            settings_window::request_panel(app);
-            win::position_island_window(&app, offset_x);
-            let _ = app.emit("island:toggle", serde_json::json!({ "tab": serde_json::Value::Null }));
+            win::position_island_window(app, offset_x);
+            settings_window::toggle_panel(app);
         }))
         .on_window_event(|window, event| {
             use tauri::{Emitter, Manager};
@@ -156,7 +167,7 @@ pub fn run() {
         .setup(|app| {
             use tauri::menu::{Menu, MenuItem};
             use tauri::tray::TrayIconBuilder;
-            use tauri::{Emitter, Manager};
+            use tauri::Manager;
 
             let handle = app.handle().clone();
             app.state::<state::AppState>().log("Tauri setup() entered");
@@ -177,6 +188,7 @@ pub fn run() {
                 (s.offset_x, s)
             };
             win::position_island_window(&handle, offset_x);
+            win::apply_capture_affinity(&handle, settings_snap.capture_visible);
             win::schedule_island_style_sync(&handle);
             win::sync_cursor_hit_test(&handle, &app.state::<state::AppState>());
             win::sync_snow_window(&handle, &settings_snap);
@@ -208,14 +220,12 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        settings_window::request_panel(tray.app_handle());
-                        let _ = tray.app_handle().emit("island:toggle", serde_json::json!({ "tab": serde_json::Value::Null }));
+                        settings_window::toggle_panel(tray.app_handle());
                     }
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle" => {
-                        settings_window::request_panel(app);
-                        let _ = app.emit("island:toggle", serde_json::json!({ "tab": serde_json::Value::Null }));
+                        settings_window::toggle_panel(app);
                     }
                     "settings" => {
                         let app = app.clone();
@@ -302,7 +312,6 @@ pub fn run() {
             commands::hotkey_recording,
             commands::hotkeys_check,
             commands::installed_browsers,
-            commands::island_tall,
             commands::launcher_add,
             commands::launcher_add_link,
             commands::launcher_edit_link,
@@ -317,7 +326,6 @@ pub fn run() {
             commands::monitors_list,
             commands::news_get,
             commands::news_told,
-            commands::notch_pill,
             commands::note_folders_get,
             commands::note_folders_set,
             commands::note_get,
@@ -338,14 +346,12 @@ pub fn run() {
             commands::reminders_get,
             commands::reminders_set,
             commands::report_island_rect,
-            commands::report_page_scale,
             commands::restart_island,
             commands::run_shell,
             commands::runs_as_admin,
             commands::set_island_hidden,
             commands::settings_get,
             commands::settings_set,
-            commands::settings_target,
             commands::take_focus,
             commands::theme_flip,
             commands::through_toggle,
@@ -416,6 +422,6 @@ pub fn run() {
             vpn::vpn_refresh,
             vpn::vpn_toggle_now,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

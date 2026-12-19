@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64};
 use std::sync::Arc;
 
 fn deserialize_bool_or_u32<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -344,8 +344,8 @@ impl Settings {
         if let Some(v) = map.get("downloadsInPill").and_then(|x| x.as_bool()) {
             map.insert("downloadsInPill".into(), json!(if v { "full" } else { "badge" }));
         }
-        if let Some(v) = map.get("mediaPill").and_then(|x| x.as_bool()) {
-            map.insert("mediaPill".into(), json!(if v { "normal" } else { "normal" }));
+        if map.get("mediaPill").is_some_and(Value::is_boolean) {
+            map.insert("mediaPill".into(), json!("normal"));
         }
         if let Some(v) = map.get("homePlayer").and_then(|x| x.as_bool()) {
             map.insert("homePlayer".into(), json!(if v { "soft" } else { "compact" }));
@@ -507,11 +507,9 @@ pub struct AppState {
     settings_writable: bool,
     pub db: Mutex<Connection>,
     pub island_hidden: AtomicBool,
-    pub island_tall: AtomicBool,
     pub overlay_token: Mutex<Option<String>>,
     pub overlay_frame: Mutex<Option<(i32, i32, image::RgbaImage)>>,
     pub editor_image_path: Mutex<Option<String>>,
-    pub settings_target: Mutex<Option<String>>,
     pub ai_cancels: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     pub dictate_active: AtomicBool,
     pub dictate_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -532,12 +530,9 @@ pub struct AppState {
     pub is_hovered: AtomicBool,
     pub focus_held: AtomicBool,
     pub scale_pct_x10: AtomicU32,
-    pub through_mode: AtomicBool,
-    pub opacity_through_val: AtomicI32,
     pub fullscreen_peek_edge: AtomicBool,
     pub fullscreen_active: AtomicBool,
     pub island_hwnd_raw: AtomicIsize,
-    pub page_scale: Mutex<f64>,
     pub next_id: AtomicU64,
     pub clip_suppress_seq: AtomicU64,
 }
@@ -690,8 +685,6 @@ impl AppState {
         }
 
         let scale_pct_x10 = ((settings.scale * 10.0).round() as u32).clamp(800, 2000);
-        let through_mode = settings.through;
-        let opacity_through_val = settings.opacity_through as i32;
         let fullscreen_peek_edge = settings.fullscreen_peek_edge;
 
         Self {
@@ -705,11 +698,9 @@ impl AppState {
             settings_writable,
             db: Mutex::new(conn),
             island_hidden: AtomicBool::new(false),
-            island_tall: AtomicBool::new(false),
             overlay_token: Mutex::new(None),
             overlay_frame: Mutex::new(None),
             editor_image_path: Mutex::new(None),
-            settings_target: Mutex::new(None),
             ai_cancels: Mutex::new(HashMap::new()),
             dictate_active: AtomicBool::new(false),
             dictate_cancel: Mutex::new(None),
@@ -733,12 +724,9 @@ impl AppState {
             is_hovered: AtomicBool::new(false),
             focus_held: AtomicBool::new(false),
             scale_pct_x10: AtomicU32::new(scale_pct_x10),
-            through_mode: AtomicBool::new(through_mode),
-            opacity_through_val: AtomicI32::new(opacity_through_val),
             fullscreen_peek_edge: AtomicBool::new(fullscreen_peek_edge),
             fullscreen_active: AtomicBool::new(false),
             island_hwnd_raw: AtomicIsize::new(0),
-            page_scale: Mutex::new(1.0),
             next_id: AtomicU64::new(1),
             clip_suppress_seq: AtomicU64::new(0),
         }
@@ -748,9 +736,6 @@ impl AppState {
         use std::sync::atomic::Ordering;
         self.scale_pct_x10
             .store(((s.scale * 10.0).round() as u32).clamp(800, 2000), Ordering::SeqCst);
-        self.through_mode.store(s.through, Ordering::SeqCst);
-        self.opacity_through_val
-            .store(s.opacity_through as i32, Ordering::SeqCst);
         self.fullscreen_peek_edge
             .store(s.fullscreen_peek_edge, Ordering::SeqCst);
     }
@@ -1240,6 +1225,8 @@ impl AppState {
             "privacy": privacy,
             "vpn": vpn,
             "update": Value::Null,
+            "panelParked": crate::settings_window::blocks_panel(),
+            "fullscreen": self.fullscreen_active.load(std::sync::atomic::Ordering::SeqCst),
             "version": env!("CARGO_PKG_VERSION"),
             "capsLock": caps_lock,
             "layout": layout,

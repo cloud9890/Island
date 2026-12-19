@@ -64,17 +64,7 @@ pub fn report_island_rect(
         crate::ai::hide_embedded_webai_on_main(&app);
     }
     crate::win::sync_cursor_hit_test(&app, &state);
-    // A resize can leave the cursor inside both the old and new bounds.
-    crate::win::schedule_island_style_sync(&app);
     Ok(true)
-}
-
-#[tauri::command]
-pub async fn report_page_scale(state: State<'_, AppState>, width: Option<f64>) -> Result<f64, String> {
-    let w = width.unwrap_or(1920.0).max(1.0);
-    let scale = w / 1920.0;
-    *state.page_scale.lock() = scale;
-    Ok(scale)
 }
 
 #[tauri::command]
@@ -90,13 +80,17 @@ pub async fn release_focus(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn set_island_hidden(
+pub fn set_island_hidden(
     app: AppHandle,
     state: State<'_, AppState>,
     hidden: Option<bool>,
 ) -> Result<bool, String> {
     let h = hidden.unwrap_or(false);
-    state.island_hidden.store(h, Ordering::SeqCst);
+    // Ordered like report_island_rect. A late hide must never overtake
+    // a reveal at the top edge or a return to the desktop.
+    if state.island_hidden.swap(h, Ordering::SeqCst) == h {
+        return Ok(h);
+    }
     let app_c = app.clone();
     app.run_on_main_thread(move || {
         if app_c.state::<AppState>().island_hidden.load(Ordering::SeqCst) {
@@ -108,72 +102,51 @@ pub async fn set_island_hidden(
     Ok(h)
 }
 
-#[tauri::command]
-pub async fn island_tall(state: State<'_, AppState>, on: Option<bool>) -> Result<bool, String> {
-    let v = on.unwrap_or(false);
-    state.island_tall.store(v, Ordering::SeqCst);
-    Ok(v)
-}
-
-#[tauri::command]
-pub async fn notch_pill(_height: Option<i32>) -> Result<bool, String> {
-    Ok(true)
+// A failed shortcut save must not change the running UI or publish a
+// preference that will disappear the next time Island starts.
+pub(crate) fn edit_preference(
+    app: &AppHandle,
+    state: &AppState,
+    edit: impl FnOnce(&mut Settings),
+) -> Result<Value, String> {
+    let mut saved = state.settings.lock();
+    let mut next = saved.clone();
+    edit(&mut next);
+    state.save_settings(&next)?;
+    state.sync_hot_settings(&next);
+    *saved = next.clone();
+    drop(saved);
+    let _ = app.emit("settings:changed", &next);
+    Ok(json!(next))
 }
 
 #[tauri::command]
 pub async fn through_toggle(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
-    let next = {
-        let mut s = state.settings.lock();
-        s.through = !s.through;
-        let _ = state.save_settings(&s);
-        state.sync_hot_settings(&s);
-        s.clone()
-    };
-    crate::win::apply_island_rect(&app, next.through);
-    let _ = app.emit("settings:changed", json!(&next));
-    Ok(json!(next))
+    edit_preference(&app, &state, |s| s.through = !s.through)
 }
 
 #[tauri::command]
 pub async fn theme_flip(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
-    let next = {
-        let mut s = state.settings.lock();
+    edit_preference(&app, &state, |s| {
         s.theme = if s.theme == "light" { "dark".into() } else { "light".into() };
-        let _ = state.save_settings(&s);
-        s.clone()
-    };
-    let _ = app.emit("settings:changed", json!(&next));
-    Ok(json!(next))
+    })
 }
 
 #[tauri::command]
 pub async fn fullscreen_hide_toggle(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
-    let next = {
-        let mut s = state.settings.lock();
-        s.hide_in_fullscreen = !s.hide_in_fullscreen;
-        let _ = state.save_settings(&s);
-        s.clone()
-    };
-    let _ = app.emit("settings:changed", json!(&next));
-    Ok(json!(next))
+    edit_preference(&app, &state, |s| s.hide_in_fullscreen = !s.hide_in_fullscreen)
 }
 
 #[tauri::command]
 pub async fn auto_hide_toggle(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
-    let next = {
-        let mut s = state.settings.lock();
-        s.auto_hide = !s.auto_hide;
-        let _ = state.save_settings(&s);
-        s.clone()
-    };
-    let _ = app.emit("settings:changed", json!(&next));
-    Ok(json!(next))
+    edit_preference(&app, &state, |s| s.auto_hide = !s.auto_hide)
 }
 
 #[tauri::command]
 pub async fn toggle(app: AppHandle) -> Result<bool, String> {
-    crate::settings_window::request_panel(&app);
-    let _ = app.emit("island:toggle", json!({ "tab": Value::Null }));
+    crate::settings_window::request_panel(&app).await?;
+    app.emit_to("island", "island:toggle", json!({ "tab": Value::Null }))
+        .map_err(|err| err.to_string())?;
     Ok(true)
 }
 
@@ -188,7 +161,9 @@ pub async fn settings_set(
     state: State<'_, AppState>,
     settings: Option<Value>,
 ) -> Result<Value, String> {
-    let prev = state.settings.lock().clone();
+    // Keep the read, patch and commit together across concurrent windows.
+    let mut saved = state.settings.lock();
+    let prev = saved.clone();
     let mut current = serde_json::to_value(&prev).map_err(|e| e.to_string())?;
     if let (Some(dst), Some(Value::Object(patch))) = (current.as_object_mut(), settings) {
         for (k, v) in patch {
@@ -209,14 +184,12 @@ pub async fn settings_set(
         || updated.weather_lon != prev.weather_lon
         || updated.weather_city != prev.weather_city
         || updated.weather_units != prev.weather_units
-        || (updated.module_weather && !prev.module_weather);
+        || updated.module_weather != prev.module_weather;
     let autostart_changed = updated.autostart != prev.autostart;
     let capture_changed = updated.capture_visible != prev.capture_visible;
     let pos_changed = updated.offset_x != prev.offset_x
         || updated.monitor != prev.monitor
         || (updated.scale - prev.scale).abs() > 0.01;
-    let rect_changed = updated.through != prev.through
-        || updated.opacity_through != prev.opacity_through;
     let snow_changed = updated.snow_screen != prev.snow_screen
         || updated.snow != prev.snow
         || updated.snow_from != prev.snow_from
@@ -246,23 +219,22 @@ pub async fn settings_set(
         || updated.hotkey_voice_command != prev.hotkey_voice_command
         || updated.hotkey_auto_hide != prev.hotkey_auto_hide;
 
+    state.save_settings(&updated)?;
+    state.sync_hot_settings(&updated);
+    *saved = updated.clone();
+    drop(saved);
+
     if autostart_changed {
         AppState::set_autostart_registry(updated.autostart);
     }
     if capture_changed {
         crate::win::apply_capture_affinity(&app, updated.capture_visible);
     }
-    state.save_settings(&updated)?;
-    state.sync_hot_settings(&updated);
-    *state.settings.lock() = updated.clone();
     if weather_changed {
         *state.weather_cache.lock() = None;
     }
     if pos_changed {
         crate::win::position_island_window(&app, updated.offset_x);
-    }
-    if rect_changed || pos_changed {
-        crate::win::apply_island_rect(&app, updated.through);
     }
     if snow_changed {
         crate::win::sync_snow_window(&app, &updated);
@@ -282,11 +254,6 @@ pub async fn settings_set(
         spawn_weather_refresh(app.clone());
     }
     Ok(json!(problems))
-}
-
-#[tauri::command]
-pub async fn settings_target(state: State<'_, AppState>) -> Result<Value, String> {
-    Ok(json!(state.settings_target.lock().take()))
 }
 
 #[tauri::command]
@@ -1259,6 +1226,11 @@ pub async fn weather_refresh_for_app(app: &AppHandle) -> Result<Value, String> {
             lon_opt = Some(geo_lon);
             let updated_settings = {
                 let mut s = state.settings.lock();
+                if !s.module_weather || (s.weather_lat.is_some() && s.weather_lon.is_some())
+                    || s.weather_units != units
+                {
+                    return Ok(Value::Null);
+                }
                 s.weather_city = geo_city.clone();
                 s.weather_lat = Some(geo_lat);
                 s.weather_lon = Some(geo_lon);
@@ -1292,7 +1264,7 @@ pub async fn weather_refresh_for_app(app: &AppHandle) -> Result<Value, String> {
     let resp = match client.get(url).send().await {
         Ok(r) => r,
         Err(e) => {
-            let msg = e.to_string();
+            let msg = e.without_url().to_string();
             let _ = app.emit("weather:error", msg.clone());
             return Err(msg);
         }
@@ -1300,7 +1272,7 @@ pub async fn weather_refresh_for_app(app: &AppHandle) -> Result<Value, String> {
     let raw: Value = match resp.json().await {
         Ok(j) => j,
         Err(e) => {
-            let msg = e.to_string();
+            let msg = e.without_url().to_string();
             let _ = app.emit("weather:error", msg.clone());
             return Err(msg);
         }
@@ -1316,7 +1288,16 @@ pub async fn weather_refresh_for_app(app: &AppHandle) -> Result<Value, String> {
     }
     let city_opt = (!city.is_empty()).then_some(city.as_str());
     let payload = build_open_meteo_payload(city_opt, lat, lon, &units, &raw);
-    *state.weather_cache.lock() = Some(payload.clone());
+    {
+        // Discard a response if the selected city changed during the request.
+        let now = state.settings.lock();
+        if !now.module_weather || now.weather_lat != Some(lat) || now.weather_lon != Some(lon)
+            || now.weather_units != units || now.weather_city != city
+        {
+            return Ok(Value::Null);
+        }
+        *state.weather_cache.lock() = Some(payload.clone());
+    }
     let _ = app.emit("weather:update", payload.clone());
     Ok(payload)
 }

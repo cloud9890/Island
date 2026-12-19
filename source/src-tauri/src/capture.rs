@@ -485,11 +485,13 @@ async fn capture_region_impl(
         let cached = state.overlay_frame.lock().take();
         let result = cached
             .ok_or_else(|| "Screen selection expired. Try again.".to_string())
-            .and_then(|(_, _, frame)| question_image(&frame, [x, y, w, h]))
-            .and_then(|url| {
-                crate::settings_window::request_panel(&app);
+            .and_then(|(_, _, frame)| question_image(&frame, [x, y, w, h]));
+        let result = match result {
+            Ok(url) => crate::settings_window::request_panel(&app).await.and_then(|()| {
                 app.emit_to("island", "capture:question", url).map_err(|e| e.to_string())
-            });
+            }),
+            Err(err) => Err(err),
+        };
         if let Err(message) = result {
             let _ = app.emit_to("island", "capture:error", &message);
             return Err(message);

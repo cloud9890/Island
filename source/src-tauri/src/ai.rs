@@ -582,6 +582,12 @@ pub async fn chat_set(state: State<'_, AppState>, json: Option<String>) -> Resul
     Ok(true)
 }
 
+fn panel_browser_args(app: &AppHandle) -> Option<&str> {
+    app.config().app.windows.iter()
+        .find(|window| window.label == "island")
+        .and_then(|window| window.additional_browser_args.as_deref())
+}
+
 pub fn hide_embedded_webai_on_main(app: &AppHandle) {
     let apply_now = move |app_c: &AppHandle| {
         if let Some(wv) = app_c.get_webview("webai-embed") {
@@ -650,6 +656,10 @@ pub async fn web_ai_embed(
                     "webai-embed",
                     tauri::WebviewUrl::External(parsed.clone()),
                 );
+                let builder = match panel_browser_args(app_c) {
+                    Some(args) => builder.additional_browser_args(args),
+                    None => builder,
+                };
                 match island.as_ref().window().add_child(
                     builder,
                     tauri::LogicalPosition::new(lx, ly),
@@ -745,8 +755,14 @@ pub async fn web_ai_window(app: AppHandle, service: Option<String>) -> Result<bo
             let _ = w.set_focus();
             true
         } else {
-            tauri::WebviewWindowBuilder::new(&app_c, "webai", tauri::WebviewUrl::External(parsed))
-                .title("Island Web AI")
+            let builder = tauri::WebviewWindowBuilder::new(
+                &app_c, "webai", tauri::WebviewUrl::External(parsed),
+            );
+            let builder = match panel_browser_args(&app_c) {
+                Some(args) => builder.additional_browser_args(args),
+                None => builder,
+            };
+            builder.title("Island Web AI")
                 .inner_size(520.0, 740.0)
                 .build()
                 .is_ok()

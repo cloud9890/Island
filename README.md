@@ -2,11 +2,13 @@
 
 Island is a Windows desktop utility built with Rust, Tauri 2 and WebView2. Its floating panel brings together media controls, a file shelf, screen capture and recording, clipboard tools, screen questions and live coding agent activity.
 
-[Download Island 1.3.6 for Windows x64](https://github.com/cloud9890/Island/releases/tag/v1.3.6) as an installer or a portable ZIP.
+[Download Island 1.3.9 for Windows x64](https://github.com/cloud9890/Island/releases/tag/v1.3.9) as an installer or a portable ZIP.
 
-The **1.3.8** source update keeps the folded Island visible and click-through while Settings is open. Windows limits the active panel to its reported bounds. Minimizing Settings keeps its page awake. Closing Settings allows it to sleep.
+Version **1.3.9** simplifies panel animations, saves quick edits in order and fixes position, transparency and fullscreen preferences. Closing Settings preserves drafts and lowers the memory target without suspending the page. See the [stability review](STABILITY-REVIEW.md) for verification and open items.
 
-Version **1.3.7** loads secondary windows on demand. At startup only the main panel is required. Desktop snow adds a window when the effect is active. Settings retains its page and drafts when hidden and asks WebView2 to suspend until needed.
+Version **1.3.8** kept the folded Island visible and click-through while Settings was open and kept Settings awake when minimized.
+
+Version **1.3.7** introduced on-demand loading for Settings, the capture selector, the screenshot editor and desktop snow.
 
 Version **1.3.6** puts live previews beside the controls in wide Settings windows. Version **1.3.5** separates Settings from the floating panel and adds smoother transitions. Version **1.3.4** adds computer and microphone audio to MP4 screen recordings. See the [release notes](source/releases.json) and [audio verification report](TEST-REPORT-1.3.4.md).
 
@@ -43,7 +45,7 @@ The script checks release history, validates JavaScript, runs the Node and Rust 
 | Output | Purpose |
 | --- | --- |
 | `app/Island.exe` | Portable app. Keep `portable.txt` next to the executable to store data in `app/runtime-data/`. |
-| `app/Island-1.3.8-Setup.exe` | Per-user Windows installer. |
+| `app/Island-1.3.9-Setup.exe` | Per-user Windows installer. |
 
 Island allows one running instance. Exit the installed copy through its menu before launching the portable build.
 

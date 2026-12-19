@@ -30,6 +30,7 @@ struct PollCache {
     last_cover_key: String,
     last_playing: Option<bool>,
     last_emit_ms: u64,
+    missing_since: Option<Instant>,
     phase: f32,
 }
 
@@ -135,6 +136,11 @@ fn get_gsmtc_manager() -> Option<GlobalSystemMediaTransportControlsSessionManage
     })
 }
 
+// The UI stores either the application id or "id<TAB>friendly name".
+fn ignored_source(ignored: &[String], id: &str) -> bool {
+    ignored.iter().any(|entry| entry.split('\t').next().unwrap_or("").eq_ignore_ascii_case(id))
+}
+
 fn select_session(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
     picked: Option<&str>,
@@ -147,7 +153,7 @@ fn select_session(
             .SourceAppUserModelId()
             .map(|h| h.to_string())
             .unwrap_or_default();
-        if !ignored.iter().any(|ig| ig.eq_ignore_ascii_case(&aid)) {
+        if !ignored_source(ignored, &aid) {
             all.push((aid, s));
         }
     }
@@ -161,7 +167,7 @@ fn select_session(
             .SourceAppUserModelId()
             .map(|h| h.to_string())
             .unwrap_or_default();
-        if !ignored.iter().any(|ig| ig.eq_ignore_ascii_case(&cur_id)) {
+        if !ignored_source(ignored, &cur_id) {
             return Some(cur);
         }
     }
@@ -205,7 +211,7 @@ fn extract_cover_data_url(
 fn read_session_json(
     session: &GlobalSystemMediaTransportControlsSession,
     renames: &HashMap<String, String>,
-    with_cover: bool,
+    last_cover_key: &str,
 ) -> Option<(Value, Option<String>)> {
     let app_id = session.SourceAppUserModelId().ok()?.to_string();
     let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
@@ -213,19 +219,19 @@ fn read_session_json(
     let artist = props.Artist().map(|h| h.to_string()).unwrap_or_default();
     let album = props.AlbumTitle().map(|h| h.to_string()).unwrap_or_default();
 
-    let pb = session.GetPlaybackInfo().ok();
-    let playing = pb
-        .as_ref()
-        .and_then(|p| p.PlaybackStatus().ok())
-        == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+    // Treat failed status reads like a missing session, so the grace
+    // interval filters out transient failures without reporting a pause.
+    let pb = session.GetPlaybackInfo().ok()?;
+    let playing = pb.PlaybackStatus().ok()?
+        == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
 
     if title.trim().is_empty() && artist.trim().is_empty() && !playing {
         return None;
     }
 
     let seekable = pb
-        .as_ref()
-        .and_then(|p| p.Controls().ok())
+        .Controls()
+        .ok()
         .and_then(|c| c.IsPlaybackPositionEnabled().ok())
         .unwrap_or(false);
 
@@ -254,7 +260,7 @@ fn read_session_json(
         .unwrap_or_else(|| AppState::now_ms().max(0) as u64);
 
     let key = format!("{}|{}|{}", app_id, title, artist);
-    let cover = if with_cover {
+    let cover = if key != last_cover_key {
         extract_cover_data_url(&props)
     } else {
         None
@@ -309,6 +315,22 @@ fn read_render_peak() -> f32 {
 }
 
 pub fn poll_media_tick(app: &AppHandle) {
+    // Do not stall the clipboard and indicator worker behind a user refresh.
+    if let Some(mut guard) = POLL_CACHE.try_lock() {
+        poll_media(app, guard.get_or_insert_with(PollCache::default), false);
+    }
+}
+
+fn refresh_media(app: AppHandle) {
+    tokio::task::spawn_blocking(move || {
+        let mut guard = POLL_CACHE.lock();
+        poll_media(&app, guard.get_or_insert_with(PollCache::default), true);
+    });
+}
+
+// Serialize snapshots from the periodic worker and source changes. Retain
+// the previous key until a replacement or confirmed removal is published.
+fn poll_media(app: &AppHandle, cache: &mut PollCache, refresh: bool) {
     let (picked, ignored, renames) = if let Some(state) = app.try_state::<AppState>() {
         let picked = state.kv_get("media_picked_source");
         let ignored = state.settings.lock().media_ignored.clone();
@@ -328,37 +350,11 @@ pub fn poll_media_tick(app: &AppHandle) {
 
     let snap = get_gsmtc_manager()
         .and_then(|mgr| select_session(&mgr, picked.as_deref(), &ignored))
-        .and_then(|session| {
-            let aid = session
-                .SourceAppUserModelId()
-                .ok()
-                .map(|h| h.to_string())
-                .unwrap_or_default();
-            let props_key = session
-                .TryGetMediaPropertiesAsync()
-                .ok()
-                .and_then(|o| o.join().ok())
-                .map(|p| {
-                    let t = p.Title().map(|h| h.to_string()).unwrap_or_default();
-                    let a = p.Artist().map(|h| h.to_string()).unwrap_or_default();
-                    format!("{}|{}|{}", aid, t, a)
-                })
-                .unwrap_or_default();
-            let need_cover = {
-                let cache = POLL_CACHE.lock();
-                cache
-                    .as_ref()
-                    .map(|c| c.last_cover_key != props_key)
-                    .unwrap_or(true)
-            };
-            read_session_json(&session, &renames, need_cover)
-        });
-
-    let mut cache_guard = POLL_CACHE.lock();
-    let cache = cache_guard.get_or_insert_with(PollCache::default);
+        .and_then(|session| read_session_json(&session, &renames, &cache.last_cover_key));
 
     match snap {
         Some((media, cover)) => {
+            cache.missing_since = None;
             let key = media.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let playing = media.get("playing").and_then(|v| v.as_bool()).unwrap_or(false);
             let aid = media
@@ -371,7 +367,7 @@ pub fn poll_media_tick(app: &AppHandle) {
             let play_changed = cache.last_playing != Some(playing);
             let time_due = playing && now_ms.saturating_sub(cache.last_emit_ms) >= 950;
 
-            if key_changed || play_changed || time_due {
+            if refresh || key_changed || play_changed || time_due {
                 cache.last_key = key.clone();
                 cache.last_playing = Some(playing);
                 cache.last_emit_ms = now_ms;
@@ -404,6 +400,14 @@ pub fn poll_media_tick(app: &AppHandle) {
             }
         }
         None => {
+            // A transient WinRT read failure used to remove the player,
+            // cover and accent immediately, then rebuild them on the next tick.
+            if cache.last_playing.is_some()
+                && cache.missing_since.get_or_insert_with(Instant::now).elapsed()
+                    < std::time::Duration::from_millis(1200)
+            {
+                return;
+            }
             *ACTIVE_APP_ID.lock() = None;
             if !cache.last_key.is_empty() || cache.last_playing.is_some() {
                 cache.last_key.clear();
@@ -466,13 +470,8 @@ pub async fn media_pick(
     state: State<'_, AppState>,
     id: Option<String>,
 ) -> Result<bool, String> {
-    if let Some(s) = id {
-        state.kv_set("media_picked_source", &s)?;
-    }
-    tokio::task::spawn_blocking(move || {
-        POLL_CACHE.lock().take();
-        poll_media_tick(&app);
-    });
+    state.kv_set("media_picked_source", &id.unwrap_or_default())?;
+    refresh_media(app);
     Ok(true)
 }
 
@@ -495,10 +494,7 @@ pub async fn media_rename(
     }
     let raw = serde_json::to_string(&map).map_err(|e| e.to_string())?;
     state.kv_set("media_renames", &raw)?;
-    tokio::task::spawn_blocking(move || {
-        POLL_CACHE.lock().take();
-        poll_media_tick(&app);
-    });
+    refresh_media(app);
     Ok(true)
 }
 
@@ -557,7 +553,7 @@ pub async fn media_sources(state: State<'_, AppState>) -> Result<Value, String> 
                 .ok()
                 .and_then(|pb| pb.PlaybackStatus().ok())
                 == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-            let shown = !ignored.iter().any(|ig| ig.eq_ignore_ascii_case(&aid));
+            let shown = !ignored_source(&ignored, &aid);
             out.push(json!({
                 "id": aid,
                 "name": friendly_app_name(&aid, &renames),
