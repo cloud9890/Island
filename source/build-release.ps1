@@ -19,7 +19,7 @@ $env:TMP = $scratchDir
 $env:ISLAND_DATA_DIR = Join-Path $scratchDir 'test-data'
 $tauriManifest = Join-Path $sourceRoot "src-tauri\Cargo.toml"
 $nsiScript = Join-Path $sourceRoot "installer\island.nsi"
-$setupOut = Join-Path $OutDir "Island-1.3.9-Setup.exe"
+$setupOut = Join-Path $OutDir "Island-1.3.10-Setup.exe"
 $portableOut = Join-Path $OutDir "Island.exe"
 
 if (-not $MakensisPath) {

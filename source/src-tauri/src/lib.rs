@@ -49,12 +49,18 @@ pub mod wv2_loader;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let data_dir = state::AppState::resolve_data_dir();
+    let _ = std::fs::create_dir_all(&data_dir);
     let log_for_panic = data_dir.join("island.log");
+    if log_for_panic.metadata().is_ok_and(|m| m.len() >= 2 * 1024 * 1024) {
+        let _ = std::fs::rename(&log_for_panic, data_dir.join("island.previous.log"));
+    }
     std::panic::set_hook(Box::new(move |info| {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_for_panic) {
             let tname = std::thread::current().name().unwrap_or("unnamed").to_string();
-            let _ = writeln!(f, "[PANIC thread={}] {}", tname, info);
+            let _ = writeln!(f, "[{}] Island {} panic on {} at {}",
+                state::AppState::now_ms(), env!("CARGO_PKG_VERSION"), tname,
+                info.location().map(|l| l.to_string()).unwrap_or_else(|| "unknown".into()));
         }
     }));
     if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {

@@ -524,7 +524,7 @@ pub struct AppState {
     pub phone_last_seen: Mutex<Option<std::time::Instant>>,
     pub phone_problem: Mutex<Option<String>>,
     pub weather_cache: Mutex<Option<Value>>,
-    pub media_state: Mutex<Option<Value>>,
+    pub media_state: Mutex<(Option<Value>, Option<String>)>,
     pub last_rect: Mutex<IslandBounds>,
     pub ignore_cursor: AtomicBool,
     pub is_hovered: AtomicBool,
@@ -628,16 +628,18 @@ impl AppState {
 
         let settings_path = data_dir.join("settings.json");
         let had_settings_file = settings_path.is_file();
-        let mut settings = fs::read_to_string(&settings_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|mut val| {
-                if let Some(map) = val.as_object_mut() {
-                    Settings::normalize_json_map(map);
-                }
-                serde_json::from_value::<Settings>(val).ok()
-            })
-            .unwrap_or_default();
+        let mut recovered = false;
+        let mut settings = Self::read_settings(&settings_path).or_else(|| {
+            let backup = Self::read_settings(&data_dir.join(".island-backup-settings.json"))?;
+            recovered = true;
+            Some(backup)
+        }).unwrap_or_default();
+        if recovered {
+            use std::io::Write;
+            if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(data_dir.join("island.log")) {
+                let _ = writeln!(log, "[{}] Settings recovered from local backup", Self::now_ms());
+            }
+        }
 
         let db_path = data_dir.join("island.db");
         let mut conn = Connection::open(db_path).expect("failed to open island.db");
@@ -681,7 +683,13 @@ impl AppState {
         let _ = conn.execute("ALTER TABLE clipboard ADD COLUMN height INTEGER", []);
 
         if settings_writable {
-            Self::migrate_settings(&conn, &mut settings, &settings_path, had_settings_file);
+            if recovered {
+                // Do not copy the unreadable primary over the good backup.
+                if let Ok(body) = serde_json::to_vec_pretty(&settings) {
+                    let _ = Self::replace_settings_file(&settings_path, &body);
+                }
+            }
+            Self::migrate_settings(&conn, &mut settings, &settings_path, had_settings_file || recovered);
         }
 
         let scale_pct_x10 = ((settings.scale * 10.0).round() as u32).clamp(800, 2000);
@@ -715,7 +723,7 @@ impl AppState {
             phone_last_seen: Mutex::new(None),
             phone_problem: Mutex::new(None),
             weather_cache: Mutex::new(None),
-            media_state: Mutex::new(None),
+            media_state: Mutex::new((None, None)),
             last_rect: Mutex::new({
                 let folded = (305.0, 6.0, 150.0, 30.0, false, false, false);
                 IslandBounds { current: folded, folded }
@@ -763,6 +771,27 @@ impl AppState {
             .unwrap_or(0)
     }
 
+    fn read_settings(path: &Path) -> Option<Settings> {
+        let mut value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        Settings::normalize_json_map(value.as_object_mut()?);
+        serde_json::from_value(value).ok()
+    }
+
+    // Write alongside the destination so replacement stays on one volume.
+    // A crash before the rename leaves the previous file readable.
+    fn replace_settings_file(path: &Path, body: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let temp = path.with_file_name(format!(".settings-{}.tmp", Self::gen_token()));
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let result = file.write_all(body).and_then(|_| file.sync_all());
+        drop(file);
+        let result = result.and_then(|_| fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result
+    }
+
     fn migrate_settings(conn: &Connection, settings: &mut Settings, settings_path: &Path, had_settings_file: bool) {
         let preloaded: Option<String> = conn
             .query_row("SELECT v FROM kv WHERE k = 'preloaded_hotkeys_v1'", [], |r| r.get(0))
@@ -770,7 +799,7 @@ impl AppState {
         if preloaded.is_none() {
             if Settings::preloaded_hotkeys_if_empty(settings) {
                 if let Ok(body) = serde_json::to_string_pretty(settings) {
-                    let _ = fs::write(settings_path, body);
+                    let _ = Self::replace_settings_file(settings_path, body.as_bytes());
                 }
             }
             let _ = conn.execute(
@@ -786,7 +815,7 @@ impl AppState {
             if settings.hotkey_record == "Alt+Shift+R" {
                 settings.hotkey_record = "Ctrl+Alt+R".into();
                 if let Ok(json_str) = serde_json::to_string_pretty(settings) {
-                    let _ = fs::write(settings_path, json_str);
+                    let _ = Self::replace_settings_file(settings_path, json_str.as_bytes());
                 }
             }
             let _ = conn.execute(
@@ -802,7 +831,7 @@ impl AppState {
             if !settings.show_vpn {
                 settings.show_vpn = true;
                 if let Ok(json_str) = serde_json::to_string_pretty(settings) {
-                    let _ = fs::write(settings_path, json_str);
+                    let _ = Self::replace_settings_file(settings_path, json_str.as_bytes());
                 }
             }
             let _ = conn.execute(
@@ -842,7 +871,7 @@ impl AppState {
             }
             if changed {
                 if let Ok(json_str) = serde_json::to_string_pretty(settings) {
-                    let _ = fs::write(settings_path, json_str);
+                    let _ = Self::replace_settings_file(settings_path, json_str.as_bytes());
                 }
             }
             let _ = conn.execute(
@@ -856,7 +885,7 @@ impl AppState {
                 settings.autostart = true;
             }
             if let Ok(json_str) = serde_json::to_string_pretty(settings) {
-                let _ = fs::write(settings_path, json_str);
+                let _ = Self::replace_settings_file(settings_path, json_str.as_bytes());
             }
         } else if settings.autostart {
             Self::set_autostart_registry(true);
@@ -869,11 +898,16 @@ impl AppState {
         }
         let p = self.data_dir.join("settings.json");
         let bak = self.data_dir.join(".island-backup-settings.json");
-        if p.exists() {
-            let _ = fs::copy(&p, &bak);
+        let body = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
+        if let Ok(previous) = fs::read(&p) {
+            if previous == body {
+                return Ok(());
+            }
+            if serde_json::from_slice::<Settings>(&previous).is_ok() {
+                Self::replace_settings_file(&bak, &previous).map_err(|e| e.to_string())?;
+            }
         }
-        let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-        fs::write(p, body).map_err(|e| e.to_string())
+        Self::replace_settings_file(&p, &body).map_err(|e| e.to_string())
     }
 
     pub fn kv_get(&self, key: &str) -> Option<String> {
@@ -1207,7 +1241,7 @@ impl AppState {
         let settings = self.settings.lock().clone();
         let shelf = self.shelf_items();
         let launcher = self.launcher_items();
-        let media = self.media_state.lock().clone();
+        let (media, cover) = self.media_state.lock().clone();
         let license = crate::license::read_license_status();
         let audio = crate::audio::current_audio_summary();
         let privacy = crate::privacy::current_privacy_state();
@@ -1220,7 +1254,7 @@ impl AppState {
             "shelf": shelf,
             "launcher": launcher,
             "media": media,
-            "cover": Value::Null,
+            "cover": cover,
             "audio": audio,
             "privacy": privacy,
             "vpn": vpn,

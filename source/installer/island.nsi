@@ -8,7 +8,7 @@ SetCompressor /SOLID lzma
   !define PRODUCT_NAME "Island"
 !endif
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.3.9"
+  !define PRODUCT_VERSION "1.3.10"
 !endif
 !ifndef PRODUCT_PUBLISHER
   !define PRODUCT_PUBLISHER "Island"
@@ -17,7 +17,7 @@ SetCompressor /SOLID lzma
   !define SOURCE_EXE "..\src-tauri\target\release\island.exe"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "Island-1.3.9-Setup.exe"
+  !define OUT_FILE "Island-1.3.10-Setup.exe"
 !endif
 
 !define UNINSTALL_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Island"

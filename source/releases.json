@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.3.10",
+    "en": [
+      "Previous, Next and seeking target the displayed Windows media session. The player reports rejected controls.",
+      "Island checks again for late cover art and filters the Chrome placeholder. Lyrics lookup can match cleaned song metadata and use plain text when timing differs.",
+      "Settings saves use file replacement and can recover from a readable local backup after an interrupted write."
+    ],
+    "ru": [
+      "Переключение треков и перемотка работают с отображаемым медиасеансом Windows. Плеер сообщает, если команда отклонена.",
+      "Остров повторно запрашивает обложку и отсеивает значок Chrome. При поиске текста учитываются уточнённые названия песен. Если время не совпадает, доступен обычный текст.",
+      "Настройки записываются через замену файла. После прерванной записи приложение может восстановить настройки из локальной резервной копии."
+    ]
+  },
+  {
     "version": "1.3.9",
     "en": [
       "Switching tabs replaces the old controls immediately. The panel still animates its size and respects reduced motion.",

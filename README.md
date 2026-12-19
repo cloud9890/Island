@@ -2,7 +2,9 @@
 
 Island is a Windows desktop utility built with Rust, Tauri 2 and WebView2. Its floating panel brings together media controls, a file shelf, screen capture and recording, clipboard tools, screen questions and live coding agent activity.
 
-[Download Island 1.3.9 for Windows x64](https://github.com/cloud9890/Island/releases/tag/v1.3.9) as an installer or a portable ZIP.
+[Download Island 1.3.10 for Windows x64](https://github.com/cloud9890/Island/releases/tag/v1.3.10) as an installer or a portable ZIP.
+
+Version **1.3.10** targets the displayed media session, rechecks delayed artwork and adds a fallback search for lyrics. See [media and stability notes](source/docs/STABILITY.md).
 
 Version **1.3.9** simplifies panel animations, saves quick edits in order and fixes position, transparency and fullscreen preferences. Closing Settings preserves drafts and lowers the memory target without suspending the page. See the [stability review](STABILITY-REVIEW.md) for verification and open items.
 
@@ -45,7 +47,7 @@ The script checks release history, validates JavaScript, runs the Node and Rust 
 | Output | Purpose |
 | --- | --- |
 | `app/Island.exe` | Portable app. Keep `portable.txt` next to the executable to store data in `app/runtime-data/`. |
-| `app/Island-1.3.9-Setup.exe` | Per-user Windows installer. |
+| `app/Island-1.3.10-Setup.exe` | Per-user Windows installer. |
 
 Island allows one running instance. Exit the installed copy through its menu before launching the portable build.
 
@@ -70,5 +72,7 @@ For the [Settings smoke test](source/tests/settings_window.py), use an isolated 
 1. Add the new version and matching English and Russian notes at the top of [releases.json](source/releases.json). Preserve older entries for the Updates screen.
 2. Update the version in Cargo.toml, Cargo.lock, tauri.conf.json, the NSIS script and the setup filename in build-release.ps1.
 3. Run the release script and verify the portable and installed copies separately.
+4. Record the [Windows stability checklist](source/docs/STABILITY.md) results alongside the test counts, with any unverified items explicitly marked.
+5. Verify the version and hashes of the installer and portable ZIP against the release commit before publishing.
 
 Remote updates require both `ISLAND_UPDATE_ENDPOINT` and `ISLAND_UPDATE_PUBLIC_KEY` at build time. Keep signing keys, provider credentials, user data and built executables outside Git.

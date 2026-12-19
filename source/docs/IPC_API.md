@@ -1,8 +1,14 @@
-# Island (`v1.3.9`) — Tauri v2 IPC Contract
+# Island (`v1.3.10`) — Tauri v2 IPC Contract
 
 The tables document IPC commands and events used by the frontend bundles in `source/dist/assets`.
 
 > The table lists the JavaScript wrappers. In this working copy, files_held defaults to the shelf and accepts an optional paths array. It returns objects with path and processes. Recording failures emit record:error with a message, and record:done is reserved for finalized files. Update commands return a configuration error when no signed release channel was supplied at build time.
+
+## Media in 1.3.10
+
+- `media_control` accepts `prev`, `previous`, `next`, `play`, `pause` and `toggle`. For toggle, `playing` is the intended playback state. Pass the displayed track key on transport and seek requests. A stale key or an unavailable control returns false. Windows accepting a command does not guarantee an actual track change.
+- `media:update` carries metadata. `media:cover` carries the matching key and image data URL, and may arrive later or change again. Bootstrap includes the current cover. Clear artwork on a key change and ignore images for other tracks.
+- When lyrics are enabled, `lyrics_get` tries the [LRCLIB track and search endpoints](https://lrclib.net/docs). Input includes song metadata and duration when available. A match can have synced lines, plain text, or an instrumental flag. A service failure rejects the request. A missing match returns `found: false`.
 
 ## On-demand windows
 
@@ -118,10 +124,10 @@ The Settings window reads `news_get` once at startup. It returns `version`, `fro
 | `license_remove` | `licenseRemove` | `{}` |
 | `license_status` | `licenseStatus` | `{}` |
 | `lyrics_get` | `lyricsGet` | `{artist:e,title:t,album:n,durationMs:r}` |
-| `media_control` | `mediaControl` | `{action:e,playing:t}` |
+| `media_control` | `mediaControl` | `{action,playing,key}` |
 | `media_pick` | `mediaPick` | `{id:e}` |
 | `media_rename` | `mediaRename` | `{appId:e,name:t}` |
-| `media_seek` | `mediaSeek` | `{ms:e}` |
+| `media_seek` | `mediaSeek` | `{ms,key}` |
 | `media_sources` | `mediaSources` | `{}` |
 | `mic_toggle` | `micToggle` | `{}` |
 | `mixer_list` | `mixerList` | `{}` |

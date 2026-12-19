@@ -5,7 +5,7 @@ use base64::Engine;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use windows::core::Interface;
 use windows::Media::Control::{
@@ -20,14 +20,17 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
     VIRTUAL_KEY, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
 
 #[derive(Default)]
 struct PollCache {
     last_key: String,
-    last_cover_key: String,
+    art_reads: usize,
+    next_art_read: Option<Instant>,
+    last_duration: u64,
+    last_album: String,
     last_playing: Option<bool>,
     last_emit_ms: u64,
     missing_since: Option<Instant>,
@@ -37,7 +40,13 @@ struct PollCache {
 static POLL_CACHE: Mutex<Option<PollCache>> = Mutex::new(None);
 static ACTIVE_APP_ID: Mutex<Option<String>> = Mutex::new(None);
 
-fn send_media_vk(vk: VIRTUAL_KEY) {
+// Bind transport to the session that supplied the visible track. Several
+// tabs can share one app ID, so selecting again on click can control a
+// different tab, even when the source picker still says Chrome.
+type Session = GlobalSystemMediaTransportControlsSession;
+static DISPLAYED_SESSION: Mutex<Option<(String, Session)>> = Mutex::new(None);
+
+fn send_media_vk(vk: VIRTUAL_KEY) -> bool {
     unsafe {
         let inputs = [
             INPUT {
@@ -46,7 +55,7 @@ fn send_media_vk(vk: VIRTUAL_KEY) {
                     ki: KEYBDINPUT {
                         wVk: vk,
                         wScan: 0,
-                        dwFlags: KEYBD_EVENT_FLAGS(0),
+                        dwFlags: KEYEVENTF_EXTENDEDKEY,
                         time: 0,
                         dwExtraInfo: 0,
                     },
@@ -58,14 +67,14 @@ fn send_media_vk(vk: VIRTUAL_KEY) {
                     ki: KEYBDINPUT {
                         wVk: vk,
                         wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
+                        dwFlags: KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
                         time: 0,
                         dwExtraInfo: 0,
                     },
                 },
             },
         ];
-        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) == inputs.len() as u32
     }
 }
 
@@ -146,42 +155,61 @@ fn select_session(
     picked: Option<&str>,
     ignored: &[String],
 ) -> Option<GlobalSystemMediaTransportControlsSession> {
-    let sessions = mgr.GetSessions().ok()?;
-    let mut all = Vec::new();
-    for s in sessions {
-        let aid = s
-            .SourceAppUserModelId()
-            .map(|h| h.to_string())
-            .unwrap_or_default();
-        if !ignored_source(ignored, &aid) {
-            all.push((aid, s));
+    let current = mgr.GetCurrentSession().ok();
+    let mut sources = Vec::new();
+    for session in mgr.GetSessions().ok()? {
+        let Ok(id) = session.SourceAppUserModelId() else { continue };
+        let id = id.to_string();
+        if ignored_source(ignored, &id) {
+            continue;
         }
+        let playing = session.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok())
+            == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+        let preferred = picked.is_some_and(|p| !p.is_empty() && id.eq_ignore_ascii_case(p));
+        let active = current.as_ref() == Some(&session);
+        sources.push(((preferred, playing, active), session));
     }
-    if let Some(p) = picked.filter(|x| !x.is_empty()) {
-        if let Some((_, s)) = all.iter().find(|(aid, _)| aid.eq_ignore_ascii_case(p)) {
-            return Some(s.clone());
-        }
+    // Prefer a playing tab over an idle browser session. Keep enumeration
+    // order stable for ties and honor a manually selected source first.
+    sources.into_iter().rev().max_by_key(|(rank, _)| *rank).map(|(_, s)| s)
+}
+
+// Reject Chrome's circular fallback icon only when both the blue center
+// and the three outer color sectors are present. Keep real square covers.
+fn browser_placeholder(bytes: &[u8], format: image::ImageFormat) -> bool {
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let Ok((w, h)) = reader.into_dimensions() else { return false };
+    if w != h || !(16..=1024).contains(&w) {
+        return false;
     }
-    if let Ok(cur) = mgr.GetCurrentSession() {
-        let cur_id = cur
-            .SourceAppUserModelId()
-            .map(|h| h.to_string())
-            .unwrap_or_default();
-        if !ignored_source(ignored, &cur_id) {
-            return Some(cur);
-        }
+    let Ok(image) = image::load_from_memory_with_format(bytes, format) else { return true };
+    let icon = image.thumbnail_exact(32, 32).to_rgb8();
+    let [r, g, b] = icon.get_pixel(16, 16).0;
+    if b < 155 || b.saturating_sub(r) < 65 || b.saturating_sub(g) < 25 {
+        return false;
     }
-    for (_, s) in &all {
-        if let Ok(pb) = s.GetPlaybackInfo() {
-            if pb.PlaybackStatus().ok() == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) {
-                return Some(s.clone());
+    // Sample at two radii to handle padding around the icon.
+    [8.0, 11.0].into_iter().any(|radius| {
+        let mut sectors = [0u8; 3];
+        for i in 0..24 {
+            let angle = std::f64::consts::TAU * i as f64 / 24.0;
+            let x = (16.0 + radius * angle.cos()) as u32;
+            let y = (16.0 + radius * angle.sin()) as u32;
+            let [r, g, b] = icon.get_pixel(x, y).0;
+            if r > 165 && g < 125 && b < 125 {
+                sectors[0] += 1;
+            } else if r > 175 && g > 130 && b < 100 {
+                sectors[1] += 1;
+            } else if g > 100 && g.saturating_sub(r) > 40 && g.saturating_sub(b) > 28 {
+                sectors[2] += 1;
             }
         }
-    }
-    all.into_iter().next().map(|(_, s)| s)
+        sectors.into_iter().all(|count| count >= 4)
+    })
 }
 
 fn extract_cover_data_url(
+    browser: bool,
     props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
 ) -> Option<String> {
     let thumb = props.Thumbnail().ok()?;
@@ -197,13 +225,21 @@ fn extract_cover_data_url(
     if reader.ReadBytes(&mut buf).is_err() || buf.is_empty() {
         return None;
     }
-    let mime = if buf.starts_with(b"\x89PNG") {
-        "image/png"
-    } else if buf.starts_with(b"RIFF") {
-        "image/webp"
-    } else {
-        "image/jpeg"
+    if loaded as u64 != size {
+        return None;
+    }
+    let format = image::guess_format(&buf).ok()?;
+    let mime = match format {
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::WebP => "image/webp",
+        image::ImageFormat::Jpeg => "image/jpeg",
+        image::ImageFormat::Bmp => "image/bmp",
+        image::ImageFormat::Gif => "image/gif",
+        _ => return None,
     };
+    if browser && browser_placeholder(&buf, format) {
+        return None;
+    }
     let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
     Some(format!("data:{};base64,{}", mime, b64))
 }
@@ -211,7 +247,8 @@ fn extract_cover_data_url(
 fn read_session_json(
     session: &GlobalSystemMediaTransportControlsSession,
     renames: &HashMap<String, String>,
-    last_cover_key: &str,
+    previous_key: &str,
+    retry_art: bool,
 ) -> Option<(Value, Option<String>)> {
     let app_id = session.SourceAppUserModelId().ok()?.to_string();
     let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
@@ -260,8 +297,8 @@ fn read_session_json(
         .unwrap_or_else(|| AppState::now_ms().max(0) as u64);
 
     let key = format!("{}|{}|{}", app_id, title, artist);
-    let cover = if key != last_cover_key {
-        extract_cover_data_url(&props)
+    let cover = if key != previous_key || retry_art {
+        extract_cover_data_url(app_id.to_ascii_lowercase().contains("chrome"), &props)
     } else {
         None
     };
@@ -348,12 +385,16 @@ fn poll_media(app: &AppHandle, cache: &mut PollCache, refresh: bool) {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
+    let retry_art = cache.next_art_read.is_some_and(|due| Instant::now() >= due);
     let snap = get_gsmtc_manager()
         .and_then(|mgr| select_session(&mgr, picked.as_deref(), &ignored))
-        .and_then(|session| read_session_json(&session, &renames, &cache.last_cover_key));
+        .and_then(|session| {
+            let (media, cover) = read_session_json(&session, &renames, &cache.last_key, retry_art)?;
+            Some((session, media, cover))
+        });
 
     match snap {
-        Some((media, cover)) => {
+        Some((session, media, cover)) => {
             cache.missing_since = None;
             let key = media.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let playing = media.get("playing").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -362,24 +403,60 @@ fn poll_media(app: &AppHandle, cache: &mut PollCache, refresh: bool) {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             *ACTIVE_APP_ID.lock() = aid;
+            *DISPLAYED_SESSION.lock() = Some((key.clone(), session));
 
             let key_changed = cache.last_key != key;
             let play_changed = cache.last_playing != Some(playing);
             let time_due = playing && now_ms.saturating_sub(cache.last_emit_ms) >= 950;
 
-            if refresh || key_changed || play_changed || time_due {
-                cache.last_key = key.clone();
+            let album = media["album"].as_str().unwrap_or_default();
+            let duration = media["durationMs"].as_u64().unwrap_or_default();
+            let publish = refresh || key_changed || play_changed || time_due
+                || cache.last_album != album || cache.last_duration != duration;
+            if publish {
+                cache.last_key.clone_from(&key);
                 cache.last_playing = Some(playing);
                 cache.last_emit_ms = now_ms;
-                if let Some(state) = app.try_state::<AppState>() {
-                    *state.media_state.lock() = Some(media.clone());
-                }
-                let _ = app.emit("media:update", media);
+                cache.last_duration = duration;
+                cache.last_album = album.to_owned();
             }
 
-            if key_changed || (cache.last_cover_key != key && cover.is_some()) {
-                cache.last_cover_key = key.clone();
-                let _ = app.emit("media:cover", json!({ "key": key, "cover": cover }));
+            // Windows can publish the new title before its thumbnail. Read
+            // again even if the first image looked valid (often the last song).
+            if key_changed {
+                cache.art_reads = 0;
+            }
+            let mut changed_art = false;
+            if let Some(state) = app.try_state::<AppState>() {
+                let mut snapshot = state.media_state.lock();
+                if publish {
+                    snapshot.0 = Some(media.clone());
+                }
+                if key_changed {
+                    snapshot.1 = None;
+                }
+                if key_changed || retry_art {
+                    if cover.is_some() && cover != snapshot.1 {
+                        snapshot.1.clone_from(&cover);
+                        changed_art = true;
+                    }
+                    let delay = match cache.art_reads {
+                        0 => Some(500),
+                        1 => Some(1200),
+                        2 => Some(3000),
+                        3 if snapshot.1.is_none() => Some(8000),
+                        _ if snapshot.1.is_none() => Some(30000),
+                        _ => None,
+                    };
+                    cache.art_reads += 1;
+                    cache.next_art_read = delay.map(|ms| Instant::now() + Duration::from_millis(ms));
+                }
+            }
+            if publish {
+                let _ = app.emit_to("island", "media:update", media);
+            }
+            if changed_art {
+                let _ = app.emit_to("island", "media:cover", json!({ "key": key, "cover": cover }));
             }
 
             if playing {
@@ -392,11 +469,11 @@ fn poll_media(app: &AppHandle, cache: &mut PollCache, refresh: bool) {
                         (peak * (0.45 + 0.55 * wave)).clamp(0.05, 1.0)
                     })
                     .collect();
-                let _ = app.emit("media:level", peak);
-                let _ = app.emit("media:bands", bands);
+                let _ = app.emit_to("island", "media:level", peak);
+                let _ = app.emit_to("island", "media:bands", bands);
             } else if play_changed {
-                let _ = app.emit("media:level", 0.0f32);
-                let _ = app.emit("media:bands", vec![0.0f32; 8]);
+                let _ = app.emit_to("island", "media:level", 0.0f32);
+                let _ = app.emit_to("island", "media:bands", vec![0.0f32; 8]);
             }
         }
         None => {
@@ -409,59 +486,100 @@ fn poll_media(app: &AppHandle, cache: &mut PollCache, refresh: bool) {
                 return;
             }
             *ACTIVE_APP_ID.lock() = None;
+            *DISPLAYED_SESSION.lock() = None;
             if !cache.last_key.is_empty() || cache.last_playing.is_some() {
                 cache.last_key.clear();
-                cache.last_cover_key.clear();
+                cache.next_art_read = None;
                 cache.last_playing = None;
                 if let Some(state) = app.try_state::<AppState>() {
-                    *state.media_state.lock() = None;
+                    *state.media_state.lock() = (None, None);
                 }
-                let _ = app.emit("media:update", Value::Null);
-                let _ = app.emit("media:level", 0.0f32);
+                let _ = app.emit_to("island", "media:update", Value::Null);
+                let _ = app.emit_to("island", "media:level", 0.0f32);
             }
         }
     }
 }
 
-#[tauri::command]
-pub async fn media_control(
-    state: State<'_, AppState>,
-    action: Option<String>,
-    _playing: Option<bool>,
-) -> Result<bool, String> {
-    let act = action.unwrap_or_default();
-    let act_bg = act.clone();
-    let picked = state.kv_get("media_picked_source");
-    let ignored = state.settings.lock().media_ignored.clone();
+fn displayed_session(key: Option<&str>) -> Option<Session> {
+    let guard = DISPLAYED_SESSION.lock();
+    let (shown, session) = guard.as_ref()?;
+    if key.is_some_and(|key| key != shown) {
+        return None;
+    }
+    Some(session.clone())
+}
 
-    let handled = tokio::task::spawn_blocking(move || {
-        let Some(mgr) = get_gsmtc_manager() else {
-            return false;
-        };
-        let Some(session) = select_session(&mgr, picked.as_deref(), &ignored) else {
-            return false;
-        };
-        match act_bg.as_str() {
-            "play" => session.TryPlayAsync().ok().and_then(|o| o.join().ok()).unwrap_or(false),
-            "pause" => session.TryPauseAsync().ok().and_then(|o| o.join().ok()).unwrap_or(false),
-            "toggle" => session.TryTogglePlayPauseAsync().ok().and_then(|o| o.join().ok()).unwrap_or(false),
-            "next" => session.TrySkipNextAsync().ok().and_then(|o| o.join().ok()).unwrap_or(false),
-            "prev" | "previous" => session.TrySkipPreviousAsync().ok().and_then(|o| o.join().ok()).unwrap_or(false),
-            _ => false,
-        }
-    })
-    .await
-    .unwrap_or(false);
-
-    if !handled {
-        match act.as_str() {
-            "play" | "pause" | "toggle" => send_media_vk(VK_MEDIA_PLAY_PAUSE),
-            "next" => send_media_vk(VK_MEDIA_NEXT_TRACK),
-            "prev" | "previous" => send_media_vk(VK_MEDIA_PREV_TRACK),
-            _ => {}
+// Some providers create fresh WinRT wrappers for the same session. In
+// that case only accept a matching app ID when it identifies one session.
+fn is_current_player(manager: &GlobalSystemMediaTransportControlsSessionManager, session: &Session) -> bool {
+    let Ok(current) = manager.GetCurrentSession() else { return false };
+    if current == *session {
+        return true;
+    }
+    let Ok(id) = session.SourceAppUserModelId() else { return false };
+    if id.is_empty() || current.SourceAppUserModelId().ok().as_ref() != Some(&id) {
+        return false;
+    }
+    let Ok(sessions) = manager.GetSessions() else { return false };
+    let mut count = 0;
+    for source in sessions {
+        let Ok(source_id) = source.SourceAppUserModelId() else { return false };
+        if source_id == id {
+            count += 1;
         }
     }
-    Ok(true)
+    count == 1
+}
+
+fn transport(action: &str, key: Option<&str>, playing: Option<bool>) -> bool {
+    let Some(manager) = get_gsmtc_manager() else { return false };
+    let Some(session) = displayed_session(key) else { return false };
+    let action = match (action, playing) {
+        ("toggle", Some(true)) => "play",
+        ("toggle", Some(false)) => "pause",
+        _ => action,
+    };
+    let (request, vk) = match action {
+        "play" => (session.TryPlayAsync(), VK_MEDIA_PLAY_PAUSE),
+        "pause" => (session.TryPauseAsync(), VK_MEDIA_PLAY_PAUSE),
+        "toggle" => (session.TryTogglePlayPauseAsync(), VK_MEDIA_PLAY_PAUSE),
+        "next" => (session.TrySkipNextAsync(), VK_MEDIA_NEXT_TRACK),
+        "prev" | "previous" => (session.TrySkipPreviousAsync(), VK_MEDIA_PREV_TRACK),
+        _ => return false,
+    };
+    if request.ok().and_then(|op| op.join().ok()) == Some(true) {
+        return true;
+    }
+    // Never send a global media key to an unrelated foreground player.
+    let Some(shown) = displayed_session(key) else { return false };
+    if !is_current_player(&manager, &shown) || !is_current_player(&manager, &session) {
+        return false;
+    }
+    if action == "play" || action == "pause" {
+        let status = session.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok());
+        if status.is_some_and(|s| (s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) == (action == "play")) {
+            return true;
+        }
+    }
+    send_media_vk(vk)
+}
+
+#[tauri::command]
+pub async fn media_control(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+    playing: Option<bool>,
+    key: Option<String>,
+) -> Result<bool, String> {
+    let handled = tokio::task::spawn_blocking(move || transport(&action, key.as_deref(), playing))
+        .await.map_err(|e| e.to_string())?;
+    if !handled {
+        state.log("Media control unavailable for displayed session");
+    }
+    refresh_media(app);
+    Ok(handled)
 }
 
 #[tauri::command]
@@ -499,26 +617,15 @@ pub async fn media_rename(
 }
 
 #[tauri::command]
-pub async fn media_seek(state: State<'_, AppState>, ms: Option<u64>) -> Result<bool, String> {
-    let pos_ms = ms.unwrap_or(0);
-    let picked = state.kv_get("media_picked_source");
-    let ignored = state.settings.lock().media_ignored.clone();
-    let ok = tokio::task::spawn_blocking(move || {
-        let Some(mgr) = get_gsmtc_manager() else {
-            return false;
-        };
-        let Some(session) = select_session(&mgr, picked.as_deref(), &ignored) else {
-            return false;
-        };
-        session
-            .TryChangePlaybackPositionAsync((pos_ms as i64) * 10_000)
-            .ok()
-            .and_then(|o| o.join().ok())
-            .unwrap_or(false)
-    })
-    .await
-    .unwrap_or(false);
-    Ok(ok)
+pub async fn media_seek(ms: u64, key: Option<String>) -> Result<bool, String> {
+    let ticks = i64::try_from(ms).ok().and_then(|v| v.checked_mul(10_000))
+        .ok_or_else(|| "Invalid playback position".to_owned())?;
+    tokio::task::spawn_blocking(move || {
+        let Some(_manager) = get_gsmtc_manager() else { return false };
+        let Some(session) = displayed_session(key.as_deref()) else { return false };
+        session.TryChangePlaybackPositionAsync(ticks)
+            .ok().and_then(|op| op.join().ok()).unwrap_or(false)
+    }).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
