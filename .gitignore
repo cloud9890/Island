@@ -49,3 +49,6 @@ agent_hook.json
 .idea/
 Thumbs.db
 desktop.ini
+
+# Website is maintained locally and deployed separately to Vercel.
+/website/
