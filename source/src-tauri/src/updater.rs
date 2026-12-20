@@ -128,7 +128,7 @@ async fn github_get(
         .build()
         .map_err(|_| "Could not initialize the update client.")?;
     let response = client
-        .get(format!("{RELEASES}/{path}"))
+        .get(format!("{RELEASES}{path}"))
         .header(reqwest::header::ACCEPT, accept)
         .timeout(timeout)
         .send()
@@ -150,9 +150,21 @@ async fn github_get(
     }
 }
 
+fn stable_version(release: &Release) -> Option<Version> {
+    let tag = release.tag_name.strip_prefix('v').unwrap_or(&release.tag_name);
+    let version = Version::parse(tag).ok()?;
+    (!release.draft && !release.prerelease && version.pre.is_empty() && version.build.is_empty())
+        .then_some(version)
+}
+
+fn checksum(asset: &Asset) -> Option<&str> {
+    asset.digest.as_deref()?.strip_prefix("sha256:")
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 async fn latest() -> Result<(Version, Release), String> {
     let release = github_get(
-        "latest",
+        "/latest",
         "application/vnd.github+json",
         Duration::from_secs(20),
     )
@@ -160,17 +172,30 @@ async fn latest() -> Result<(Version, Release), String> {
     .json::<Release>()
     .await
     .map_err(|_| "Invalid GitHub release metadata")?;
-    let version = Version::parse(
-        release
-            .tag_name
-            .strip_prefix('v')
-            .unwrap_or(&release.tag_name),
-    )
-    .map_err(|_| "Invalid release version")?;
-    if release.draft || release.prerelease || !version.pre.is_empty() || !version.build.is_empty() {
-        return Err("No stable release is available".into());
+    let version = stable_version(&release).ok_or("No stable release is available")?;
+    let current = Version::parse(CURRENT).map_err(|e| e.to_string())?;
+    if version <= current || package(&release, &version).is_ok() {
+        return Ok((version, release));
     }
-    Ok((version, release))
+
+    // Packages may be uploaded separately. Respect the maintainer's latest
+    // tag as the ceiling, and never substitute an installer for a portable ZIP.
+    let recent = github_get(
+        "?per_page=30",
+        "application/vnd.github+json",
+        Duration::from_secs(20),
+    )
+    .await?
+    .json::<Vec<Release>>()
+    .await
+    .map_err(|_| "Invalid GitHub release list")?;
+    recent.into_iter().filter_map(|item| {
+        let v = stable_version(&item)?;
+        (v > current && v <= version && package(&item, &v).is_ok()).then_some((v, item))
+    }).max_by(|a, b| a.0.cmp(&b.0)).ok_or_else(|| {
+        let kind = if portable() { "portable ZIP" } else { "Windows installer" };
+        format!("No newer {kind} with a SHA-256 checksum is available yet. Check again later.")
+    })
 }
 
 fn portable() -> bool {
@@ -199,6 +224,7 @@ fn package<'a>(release: &'a Release, version: &Version) -> Result<&'a Asset, Str
         .find(|asset| {
             asset.name == name
                 && asset.state == "uploaded"
+                && checksum(asset).is_some()
                 && (1..=256 * 1024 * 1024).contains(&asset.size)
         })
         .ok_or_else(|| "The Windows download is not available yet. Try again later.".into())
@@ -364,11 +390,7 @@ async fn download_version(app: &AppHandle, version: String) -> Result<String, St
 }
 
 async fn download(app: &AppHandle, asset: &Asset) -> Result<String, String> {
-    let expected = asset
-        .digest
-        .as_deref()
-        .and_then(|value| value.strip_prefix("sha256:"))
-        .filter(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+    let expected = checksum(asset)
         .ok_or("No SHA-256 checksum is available for this release.")?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     let path = dir.join(&asset.name);
@@ -402,7 +424,7 @@ async fn download(app: &AppHandle, asset: &Asset) -> Result<String, String> {
         .tempfile_in(&dir)
         .map_err(|_| "Cannot write to Downloads")?;
     let mut response = github_get(
-        &format!("assets/{}", asset.id),
+        &format!("/assets/{}", asset.id),
         "application/octet-stream",
         Duration::from_secs(300),
     )

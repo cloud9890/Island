@@ -11,6 +11,7 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
+    CreateRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn, HGDIOBJ,
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFOEXW,
     MONITOR_DEFAULTTOPRIMARY,
 };
@@ -27,6 +28,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 static PREV_OUTSIDE_CLICK_DOWN: AtomicBool = AtomicBool::new(false);
 static PENDING_STYLE_SYNC: AtomicBool = AtomicBool::new(false);
+static PENDING_REGION_SHRINK: AtomicBool = AtomicBool::new(false);
 static PENDING_SNOW_STYLE_SYNC: AtomicBool = AtomicBool::new(false);
 static SNOW_HWND_RAW: AtomicIsize = AtomicIsize::new(0);
 static FOCUS_GRACE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
@@ -411,10 +413,10 @@ pub fn position_island_window(app: &AppHandle, offset_x: i32) {
             // Initialize tao's visibility flag at startup. Subsequent temporary
             // hides use ShowWindow so a restore never activates the panel.
             let state = app_c.state::<AppState>();
+            apply_island_style_now(app_c);
             if !state.island_hidden.load(Ordering::SeqCst)
                 && !win.is_visible().unwrap_or(false)
             {
-                apply_island_style_now(app_c);
                 let _ = win.show();
             }
             sync_island_visibility(app_c);
@@ -470,13 +472,76 @@ pub fn foreground_belongs_to_island(app: &AppHandle) -> bool {
     }
 }
 
-// The WebView paints outside the pill (animation, liquid edges and snow).
-// A Win32 region would clip those pixels as well as the mouse target.
 fn corner_radius(width: f64, height: f64, expanded: bool) -> f64 {
     (height.min(width) / 2.0).min(if expanded { 32.0 } else { 26.0 })
 }
 
+fn island_scale(hwnd: HWND, state: &AppState) -> f64 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+    scale * (state.scale_pct_x10.load(Ordering::SeqCst) as f64 / 1000.0).clamp(0.8, 2.0)
+}
+
+// WS_EX_TRANSPARENT is window-wide. Bound the host and its WebView children
+// even if the pointer leaves the card before the next cursor poll runs.
+fn bound_island_window(app: &AppHandle, hwnd: HWND, state: &AppState, tight: bool) -> bool {
+    let (x, y, w, h, expanded, _, _) = state.last_rect.lock().current;
+    let scale = island_scale(hwnd, state);
+    // Keep room for the liquid edge and, when folded, the local snow effect.
+    let snow = !expanded && state.settings.try_lock()
+        .is_some_and(|s| s.snow_fall && snow_active_now(&s));
+    let bottom_pad = if snow { 100.0 } else if expanded { 24.0 } else { 40.0 };
+    let mut target = RECT {
+        left: ((x - 28.0) * scale).floor().max(0.0) as i32,
+        top: 0,
+        right: ((x + w + 28.0) * scale).ceil() as i32,
+        bottom: ((y + h + bottom_pad) * scale).ceil() as i32,
+    };
+    let mut old = RECT::default();
+    if unsafe { GetWindowRgnBox(hwnd, &mut old) }.0 > 1 {
+        // Expand before drawing. During a fold, preserve the previous pixels
+        // briefly, then re-read the latest geometry (the card may reopen).
+        if !tight && (old.left < target.left || old.right > target.right || old.bottom > target.bottom) {
+            target.left = target.left.min(old.left);
+            target.right = target.right.max(old.right);
+            target.bottom = target.bottom.max(old.bottom);
+            if !PENDING_REGION_SHRINK.swap(true, Ordering::SeqCst) {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(360)).await;
+                    let app = handle.clone();
+                    if handle.run_on_main_thread(move || {
+                        PENDING_REGION_SHRINK.store(false, Ordering::SeqCst);
+                        sync_island_style(&app, true);
+                    }).is_err() {
+                        PENDING_REGION_SHRINK.store(false, Ordering::SeqCst);
+                    }
+                });
+            }
+        }
+        if old == target {
+            return true;
+        }
+    }
+    unsafe {
+        let region = CreateRectRgn(target.left, target.top, target.right, target.bottom);
+        if region.0.is_null() {
+            return false;
+        }
+        // Windows owns the region only after a successful SetWindowRgn.
+        if SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let _ = DeleteObject(HGDIOBJ(region.0));
+            return false;
+        }
+    }
+    true
+}
+
 pub fn apply_island_style_now(app: &AppHandle) {
+    sync_island_style(app, false);
+}
+
+fn sync_island_style(app: &AppHandle, tight: bool) {
     PENDING_STYLE_SYNC.store(false, Ordering::SeqCst);
     let Some(win) = app.get_webview_window("island") else {
         return;
@@ -495,18 +560,19 @@ pub fn apply_island_style_now(app: &AppHandle) {
     };
 
     if let Ok(hwnd) = win.hwnd() {
-        if let Some(st) = app.try_state::<AppState>() {
+        let suspended = hidden || settings_window::blocks_panel();
+        let bounded = app.try_state::<AppState>().is_some_and(|st| {
             st.island_hwnd_raw.store(hwnd.0 as isize, Ordering::SeqCst);
-        }
+            bound_island_window(app, HWND(hwnd.0), &st, tight || suspended)
+        });
         unsafe {
             let hwnd = HWND(hwnd.0);
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             // Keep WS_EX_LAYERED permanently on the transparent DirectComposition window so DWM
             // never destroys/recreates the visual tree on hover and WS_EX_TRANSPARENT hit-test
             // pass-through always stays responsive.
-            let suspended = hidden || settings_window::blocks_panel();
             let next = compute_island_ex_style(
-                ex, ignore || suspended, through, focus_held && !suspended,
+                ex, ignore || suspended || !bounded, through, focus_held && !suspended,
             );
             if next != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
@@ -965,10 +1031,7 @@ fn island_origin_and_scale(app: &AppHandle, state: &AppState) -> Option<(HWND, f
         if GetWindowRect(hwnd, &mut wr).is_err() {
             return None;
         }
-        let dpi_raw = GetDpiForWindow(hwnd);
-        let dpi = if dpi_raw > 0 { dpi_raw as f64 / 96.0 } else { 1.0 };
-        let zoom = (state.scale_pct_x10.load(Ordering::SeqCst) as f64 / 1000.0).clamp(0.8, 2.0);
-        Some((hwnd, wr.left as f64, wr.top as f64, dpi * zoom))
+        Some((hwnd, wr.left as f64, wr.top as f64, island_scale(hwnd, state)))
     }
 }
 

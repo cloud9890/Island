@@ -48,7 +48,7 @@ pub fn current_audio_summary() -> Value {
 
     let device = enumerate_endpoints(eRender)
         .into_iter()
-        .find(|d| d.get("isDefault").and_then(|v| v.as_bool()) == Some(true))
+        .find(|d| d.get("default").and_then(|v| v.as_bool()) == Some(true))
         .and_then(|d| d.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
         .unwrap_or_else(|| "Speakers".into());
 

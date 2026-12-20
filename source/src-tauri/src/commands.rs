@@ -64,6 +64,8 @@ pub fn report_island_rect(
         crate::ai::hide_embedded_webai_on_main(&app);
     }
     crate::win::sync_cursor_hit_test(&app, &state);
+    // Resizing a card does not necessarily change the cursor pass-through flag.
+    crate::win::schedule_island_style_sync(&app);
     Ok(true)
 }
 

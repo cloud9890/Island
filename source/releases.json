@@ -1,5 +1,57 @@
 [
   {
+    "version": "1.4.3",
+    "en": [
+      "The tabs, voice input, pin and Settings are back at the top of the island. They stay in place when you switch between panels of different heights."
+    ],
+    "ru": [
+      "Вкладки, голосовой ввод, закрепление и настройки снова вверху острова. Они остаются на месте при переключении между панелями разной высоты."
+    ]
+  },
+  {
+    "version": "1.4.2",
+    "en": [
+      "Windows now limits the island window to the panel and its animation area so the invisible space below it no longer catches desktop clicks.",
+      "Controls now groups connections, media playback, display, sound and power in a Control Center layout. Open a connection’s arrow to see devices or networks.",
+      "Drag the vertical sliders or use the mouse wheel and arrow keys. Switch displays on supported multi-monitor setups and pick a Windows audio output from the media tile."
+    ],
+    "ru": [
+      "Область окна острова теперь ограничена панелью и её анимацией, чтобы невидимая часть окна под панелью не перехватывала щелчки мыши.",
+      "На вкладке управления собраны подключения, плеер, экран, звук и питание. Нажмите на стрелку рядом с подключением, чтобы увидеть сети или устройства.",
+      "Меняйте яркость и громкость вертикальными ползунками, колёсиком мыши или клавишами со стрелками. Переключайте поддерживаемые мониторы и выбирайте устройство вывода звука в плеере."
+    ]
+  },
+  {
+    "version": "1.4.1",
+    "en": [
+      "Switch clipboard history between cards and a list. In Text, hover over a tool to preview changes before applying them.",
+      "The black island now has a bottom dock, a record-style music player, a dedicated file drop area and a reorganised Controls panel.",
+      "General settings are split into five views. Use Ctrl+K to jump to a setting, or try Folded, Music and Expanded in the interactive preview.",
+      "Sliding selections, animated shortcuts and transitions follow your navigation. Reduced motion follows Windows preferences."
+    ],
+    "ru": [
+      "История буфера в виде карточек или списка. Наведите курсор на инструмент текста для предпросмотра.",
+      "Чёрный остров с нижней панелью, плеером с пластинкой, областью для файлов и обновлёнными элементами управления.",
+      "Пять вкладок общих настроек. Поиск по Ctrl+K и интерактивный предпросмотр свёрнутого и открытого острова и музыки.",
+      "Плавные переходы и анимации кнопок учитывают настройку уменьшения движения в Windows."
+    ]
+  },
+  {
+    "version": "1.4.0",
+    "en": [
+      "A refreshed island and Settings window with a wider music player, clearer quick actions and a live preview. Press Ctrl+K in Settings to find a control by name.",
+      "Open Live Activities (the pulse icon) to see downloads, phone transfers, timers, recordings, coding agents and microphone or camera use in one place.",
+      "Pause or resume a timer or recording, stop a recording, open the file shelf or show a download in its folder. The folded island groups simultaneous downloads, transfers and running timers.",
+      "Updates check for the correct Windows package and its SHA-256 digest before offering a download. If the latest release lacks your edition, the app checks recent stable releases."
+    ],
+    "ru": [
+      "Обновлённый остров и настройки с широким плеером, быстрыми действиями и предпросмотром. Нажмите Ctrl+K в настройках для поиска по названию.",
+      "Откройте «Задачи» (значок пульса), чтобы увидеть загрузки, передачи с телефона, таймер, запись экрана, агентов и использование микрофона или камеры.",
+      "Управляйте таймером и записью, откройте полку или покажите загрузку в папке. В свёрнутом острове видны одновременные загрузки, передачи и работающий таймер.",
+      "Перед загрузкой обновления проверяются тип пакета и наличие контрольной суммы SHA-256. Если нужного пакета нет, приложение проверит недавние стабильные выпуски."
+    ]
+  },
+  {
     "version": "1.3.16",
     "en": [
       "Island is now Notch Island. Look for the blue N in the Windows tray, Start menu and Settings.",

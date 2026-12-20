@@ -1,0 +1,28 @@
+.la-icon,.la-pill,.la-pill span,.la-rows article,.la-symbol,.la-empty{display:flex;align-items:center}
+[data-island-tab]{padding-inline:8px}
+.la-icon{position:relative}
+.la-icon[data-busy=true]:after{position:absolute;content:"";top:-2px;right:-3px;width:5px;height:5px;border-radius:50%;background:#52d5a1}
+.la-pill{height:100%;width:100%;justify-content:space-evenly;overflow:hidden;font-size:12px;font-weight:600;color:var(--color-ink)}
+.la-pill span{gap:6px;max-width:36%;overflow:hidden;white-space:nowrap;font-variant-numeric:tabular-nums}
+.la-pill svg{color:var(--color-accent,#869aff);flex-shrink:0}
+.la-board{display:flex;height:100%;min-height:0;flex-direction:column;color:var(--color-ink);font-size:12px}
+.la-board [role=alert]{color:#ef6262;padding:0 8px 5px}
+.la-rows{overflow-y:auto;min-height:0;overscroll-behavior:contain}
+.la-rows article{--tone:#829bff;background:var(--color-tile);border-radius:14px;padding:10px 12px;gap:10px;min-height:60px;margin-bottom:6px}
+.la-rows [data-kind=record]{--tone:#ff656c}
+.la-rows [data-kind=timer]{--tone:#ed9d29}
+.la-rows [data-kind=phone],.la-rows [data-kind=mic]{--tone:#40bf98}
+.la-symbol{background:color-mix(in srgb,var(--tone) 14%,transparent);color:var(--tone);width:34px;height:34px;justify-content:center;border-radius:11px;flex-shrink:0}
+.la-body{min-width:0;flex:1}
+.la-body strong,.la-body small{display:block;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.la-body strong{font-weight:600;font-size:13px}
+.la-body small,.la-empty p{font-variant-numeric:tabular-nums;color:var(--color-ink-2);font-size:11.5px}
+.la-body progress{appearance:none;display:block;height:3px;border:0;margin:5px 0 1px;width:100%}
+.la-body progress::-webkit-progress-bar{background:var(--color-tile-hover);border-radius:3px}
+.la-body progress::-webkit-progress-value{background:var(--tone);border-radius:3px}
+.la-board button{white-space:nowrap;padding:7px 12px;font-weight:550;border-radius:20px;background:var(--color-tile-hover);cursor:pointer}
+.la-board button:hover,.la-board button:focus-visible{color:#11152a;background:#a7b6ff}
+.la-empty{height:100%;flex-direction:column;justify-content:center;gap:7px;text-align:center}
+.la-empty svg{color:#889eff;margin-bottom:5px}
+.la-empty strong{font-size:16px;font-weight:600}
+.la-empty button{margin-top:8px}
